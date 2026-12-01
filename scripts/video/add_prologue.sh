@@ -20,9 +20,10 @@
 #     scripts/video/add_prologue.sh LandmarkLens_UIST2026.mp4 LandmarkLens_UIST2026_MakeabilityLab.mp4
 set -euo pipefail
 
-usage() { sed -n '5,6p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+# Prints the header's "Usage:" block (up to the next bare "#" line).
+usage() { sed -n '/^# Usage:/,/^#$/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then usage; exit 0; fi
-if [ $# -ne 2 ]; then usage; exit 2; fi
+if [ $# -ne 2 ]; then usage >&2; exit 2; fi
 : "${LOGO:?Set LOGO to the path of MakeabilityLab_LogoAnimation_v1.mp4}"
 src=$1 out=$2
 probe() { ffprobe -v error "$@"; }

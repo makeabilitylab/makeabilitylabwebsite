@@ -57,7 +57,9 @@ Use the original export, not a YouTube re-download. Places to look: the PI's tal
 Drive, and the camera-ready supplement. Ask the first author if none is found.
 
 Install tools once (no sudo needed): `uv tool install yt-dlp` and an ffmpeg build with libx264
-(includes `ffprobe`). The scripts also use `bash` and `awk`; they run on Linux and macOS.
+(includes `ffprobe`; the contact-sheet commands need `drawtext`, i.e. libfreetype). The scripts
+also use `bash` and `awk`. They are tested on Linux only; they avoid GNU-only tools, but macOS is
+untested.
 
 ### 2. Pick the moment
 
@@ -85,8 +87,10 @@ Then re-sheet the candidate range at 1 fps to pick exact in/out points.
 - The loop is 1 s shorter than the cut (after `speed`); the first second crossfades over the end.
 - **Choose the still (rule 6).** The poster and thumbnail are frame 0. Make a sheet of the first
   render (`ffmpeg -i <slug>-hero.mp4 -vf "fps=2,scale=320:-2,drawtext=text='%{pts\:hms}':x=5:y=5:fontsize=18:fontcolor=yellow,tile=6x4" hero_%02d.jpg`),
-  find the payoff moment, and re-run with `STILL_AT=<seconds into the loop>`. The loop is rotated
-  to start there, so it stays seamless and the poster matches the first frame of playback.
+  find the payoff moment, and re-run with `STILL_AT=<seconds into the loop>` (plain seconds or
+  the tile's stamp, e.g. `STILL_AT=0:00:04.500`). The loop is rotated to start there, so it stays
+  seamless and the poster matches the first frame of playback. Pick a moment before the loop's
+  last second: that second is the crossfade, so a still there blends two moments.
 - Over 2.5 MB the script warns; over 4 MB it exits with an error. Shorten the cut or pick a
   calmer segment rather than uploading it.
 

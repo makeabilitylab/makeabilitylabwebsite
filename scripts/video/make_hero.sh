@@ -17,7 +17,9 @@
 #   STILL_AT  seconds into the finished loop of the "payoff" moment (the system's effect is
 #             visible). The loop is rotated so that moment is frame 0, which is what the poster
 #             and thumbnail show and where playback starts. Rotating a seamless loop keeps it
-#             seamless. Default 0 (no rotation).
+#             seamless. Default 0 (no rotation). Plain seconds (4.5) or the H:MM:SS.mmm stamp
+#             from a contact sheet (0:00:04.500). Pick a moment before the loop's last second:
+#             that second is the crossfade, so a still there is a blend of two moments (warned).
 #
 # The loop is 1 s shorter than the cut (after speed): the first second is crossfaded over the
 # end. The cut must give a loop of at least 2 s.
@@ -26,7 +28,7 @@
 # Over the target at CRF 31: warns and exits 0. Over the 4 MB hard cap: exits 3 (files kept so you
 # can inspect them; do not upload). Shorten the cut or use a calmer segment.
 #
-# Requires: ffmpeg/ffprobe with libx264, awk. Works with GNU and BSD/macOS userlands.
+# Requires: ffmpeg/ffprobe with libx264, awk. Avoids GNU-only tools; tested on Linux only.
 #
 # Example:
 #   STILL_AT=4.5 scripts/video/make_hero.sh ~/hero landmarklens LandmarkLens_UIST2026.mp4 156 167
@@ -35,14 +37,21 @@
 # e.g. to drop an app's side panels. See docs/PROJECT_VIDEO_PLAYBOOK.md.
 set -euo pipefail
 
-usage() { sed -n '4,5p' "$0" | sed 's/^# \{0,1\}//' >&2; }
+# Prints the header's "Usage:" block (up to the next bare "#" line).
+usage() { sed -n '/^# Usage:/,/^#$/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then usage; exit 0; fi
-if [ $# -lt 5 ] || [ $# -gt 8 ]; then usage; exit 2; fi
+if [ $# -lt 5 ] || [ $# -gt 8 ]; then usage >&2; exit 2; fi
 
 TARGET_BYTES=2500000   # 2.5 MB target
 CAP_BYTES=4000000      # 4 MB hard cap
 
 outdir=$1 slug=$2 src=$3 in=$4 out=$5 speed=${6:-1.0} y=${7:-0.5} extra=${8:-} still=${STILL_AT:-0}
+# STILL_AT: non-negative seconds, optionally as [H:]M:SS(.mmm); anything else is an error.
+case $still in
+  ''|*[!0-9.:]*|.|*.*.*|*.*:*|:*|*:|*::*|*:.)
+    echo "make_hero.sh: STILL_AT must be seconds into the loop, e.g. 4.5 or 0:00:04.5 (got '$still')" >&2; exit 2 ;;
+esac
+still=$(awk -v t="$still" 'BEGIN { n = split(t, p, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + p[i]; print s }')
 [ -f "$src" ] || { echo "make_hero.sh: source not found: $src" >&2; exit 2; }
 case $src in /*) ;; *) src=$PWD/$src ;; esac
 mkdir -p "$outdir"; cd "$outdir"
@@ -70,6 +79,9 @@ if [ "$(calc "($still > 0) ? 1 : 0")" = 1 ]; then
   L=$(dur "$loop")
   if [ "$(calc "($still >= $L) ? 1 : 0")" = 1 ]; then
     echo "make_hero.sh: STILL_AT=$still is past the end of the ${L}s loop" >&2; exit 2
+  fi
+  if [ "$(calc "($still > $L - 1) ? 1 : 0")" = 1 ]; then
+    echo "make_hero.sh: WARNING STILL_AT=$still is in the last second (the crossfade), so the poster blends two moments; pick an earlier time" >&2
   fi
   # Rotate: [still, end) then [0, still). Both joins are seamless (end->0 is the crossfade).
   ffmpeg -v error -y -i "$loop" -filter_complex "[0:v]split[a][b];[a]trim=start=$still,setpts=PTS-STARTPTS[tail];[b]trim=end=$still,setpts=PTS-STARTPTS[head];[tail][head]concat=n=2:v=1:a=0[v]" -map "[v]" -an -c:v libx264 -crf 14 "$slug-rot.mp4"
