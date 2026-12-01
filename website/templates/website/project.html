@@ -144,7 +144,7 @@ document.addEventListener('DOMContentLoaded', function() {
       sit above the description without pushing it down the page.
       {% endcomment %}
       <div class="project-mobile-meta project-meta-chips">
-        <span class="project-chip project-chip--status">{% if project.has_ended %}Completed{% else %}Active{% endif %}</span>
+        <span class="project-chip project-chip--status">{% if project.is_past %}Past{% else %}Active{% endif %}</span>
         {% if date_str %}<span class="project-chip">{{ date_str }}</span>{% endif %}
         {% if num_contributors %}<span class="project-chip">{{ num_contributors }} contributor{{ num_contributors|pluralize }}</span>{% endif %}
       </div>
@@ -469,7 +469,7 @@ document.addEventListener('DOMContentLoaded', function() {
         <!-- Inactive Student Leads -->
         {% if inactive_student_leads %}
         <section class="project-sidebar-section project-desktop-only">
-          <h3 class="project-sidebar-header">{% if not project.has_ended %}Former {% endif %}Student Lead{% if inactive_student_leads|length > 1 %}s{% endif %}</h3>
+          <h3 class="project-sidebar-header">{% if not project.is_past %}Former {% endif %}Student Lead{% if inactive_student_leads|length > 1 %}s{% endif %}</h3>
           {% include "snippets/display_project_lead_snippet.html" with active_leads=inactive_student_leads %}
         </section>
         {% endif %}
@@ -479,11 +479,11 @@ document.addEventListener('DOMContentLoaded', function() {
         <section class="project-sidebar-section project-desktop-only">
           <h3 class="project-sidebar-header">
             {% if inactive_PIs and inactive_CoPIs %}
-            {% if not project.has_ended %}Former {% endif %}PI{% if inactive_PIs|length > 1 %}s{% endif %} / Co-PI{% if inactive_CoPIs|length > 1 %}s{% endif %}
+            {% if not project.is_past %}Former {% endif %}PI{% if inactive_PIs|length > 1 %}s{% endif %} / Co-PI{% if inactive_CoPIs|length > 1 %}s{% endif %}
             {% elif inactive_PIs %}
-            {% if not project.has_ended %}Former {% endif %}PI{% if inactive_PIs|length > 1 %}s{% endif %}
+            {% if not project.is_past %}Former {% endif %}PI{% if inactive_PIs|length > 1 %}s{% endif %}
             {% elif inactive_CoPIs %}
-            {% if not project.has_ended %}Former {% endif %}Co-PI{% if inactive_CoPIs|length > 1 %}s{% endif %}
+            {% if not project.is_past %}Former {% endif %}Co-PI{% if inactive_CoPIs|length > 1 %}s{% endif %}
             {% endif %}
           </h3>
           {% if inactive_PIs %}

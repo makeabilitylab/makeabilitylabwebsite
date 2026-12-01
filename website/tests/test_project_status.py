@@ -45,7 +45,7 @@ class ProjectStatusConsistencyTests(DatabaseTestCase):
     def test_listing_splits_on_has_ended(self):
         response = self.client.get(reverse("website:projects"))
         active_ids = {p.id for p in response.context["active_projects"]}
-        completed_ids = {p.id for p in response.context["completed_projects"]}
+        completed_ids = {p.id for p in response.context["past_projects"]}
         self.assertEqual(active_ids, {p.id for p in self.active})
         self.assertEqual(completed_ids, {self.ended.id})
 

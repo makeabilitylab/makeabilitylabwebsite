@@ -5,7 +5,11 @@ from django.utils.translation import gettext_lazy as _
 
 class ActiveProjectsFilter(admin.SimpleListFilter):
     """
-    This filter allows admin user to filter by whether a project is active or not
+    This filter allows admin user to filter by whether a project is active or not.
+
+    Uses the same derived status as the public site (#1473): a project is Past
+    when its end_date has passed, or when it has no end_date, isn't marked
+    keep_active, and has had no activity for a year. See ProjectQuerySet.
     """
 
     # Human-readable title which will be displayed in the
@@ -28,7 +32,7 @@ class ActiveProjectsFilter(admin.SimpleListFilter):
         return (
             ('All', _('All')), 
             ('Active', _('Active')),
-            ('Archived', _('Archived')),
+            ('Past', _('Past')),
         )
     
     def choices(self, cl):
@@ -43,13 +47,11 @@ class ActiveProjectsFilter(admin.SimpleListFilter):
 
     def queryset(self, request, queryset):
         """
-        Returns either an "active" projects queryset or an "archived" projects queryset
+        Returns either an "active" projects queryset or a "past" projects queryset
         """
-        # print("queryset: self.value() = {} with type = {}".format(self.value(), type(self.value())))
-        
         if self.value() == 'Active' or self.value() == None:
-            return queryset.filter(end_date__isnull=True)
-        elif self.value() == 'Archived':
-            return queryset.filter(end_date__isnull=False)
+            return queryset.active()
+        elif self.value() in ('Past', 'Archived'):  # 'Archived' = pre-#1473 bookmarks
+            return queryset.past()
         else:
             return queryset

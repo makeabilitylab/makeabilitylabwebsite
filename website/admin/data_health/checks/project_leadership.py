@@ -7,8 +7,9 @@ PI/Co-PI tracking lives on ``ProjectRole.lead_project_role`` (values ``PI`` /
 - **no PI** — the project has no ``ProjectRole`` marked PI at all. Per the model
   help text, most projects should have Jon Froehlich as PI, so a project with
   zero PI roles is almost always an oversight.
-- **no active PI** — the project hasn't ended, but every PI role on it has an
-  end date in the past, so nobody is currently the PI of a live project.
+- **no active PI** — the project is still Active (``Project.is_past()``,
+  #1473), but every PI role on it has an end date in the past, so nobody is
+  currently the PI of a live project.
 
 Co-PI absence is intentionally *not* flagged: many projects legitimately have
 only a PI. The Co-PI count is surfaced as context. Read-only.
@@ -32,14 +33,14 @@ class ProjectLeadershipCheck(HealthCheck):
     group = 'Projects'
     link_model = 'project'
     columns = [
-        'id', 'name', 'short_name', 'is_visible', 'has_ended',
+        'id', 'name', 'short_name', 'is_visible', 'is_past',
         'pi_count', 'active_pi_count', 'copi_count', 'pis', 'issues',
     ]
 
     def get_rows(self):
         today = date.today()
         rows = []
-        projects = Project.objects.all().prefetch_related('projectrole_set__person')
+        projects = Project.objects.with_activity().prefetch_related('projectrole_set__person')
         for project in projects:
             roles = list(project.projectrole_set.all())
             pi_roles = [
@@ -58,12 +59,12 @@ class ProjectLeadershipCheck(HealthCheck):
                 )
 
             active_pi_count = sum(1 for r in pi_roles if _is_active(r))
-            has_ended = project.has_ended()
+            is_past = project.is_past()
 
             issues = []
             if not pi_roles:
                 issues.append('no PI')
-            elif not has_ended and active_pi_count == 0:
+            elif not is_past and active_pi_count == 0:
                 issues.append('no active PI')
 
             if not issues:
@@ -77,7 +78,7 @@ class ProjectLeadershipCheck(HealthCheck):
                 'name': project.name,
                 'short_name': project.short_name,
                 'is_visible': bool(project.is_visible),
-                'has_ended': has_ended,
+                'is_past': is_past,
                 'pi_count': len(pi_roles),
                 'active_pi_count': active_pi_count,
                 'copi_count': len(copi_roles),

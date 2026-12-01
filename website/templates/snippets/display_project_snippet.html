@@ -84,13 +84,15 @@ THUMBNAIL NOTES:
     
     <p class="project-date-range">
       {{ project.start_date.year }}
-      {% if project.has_ended %}
-        {% if project.start_date.year != project.end_date.year %}
-        – {{ project.end_date.year }}
+      {% with display_end=project.get_display_end_date %}
+        {% if display_end %}
+          {% if project.start_date.year != display_end.year %}
+          – {{ display_end.year }}
+          {% endif %}
+        {% else %}
+          – Present
         {% endif %}
-      {% else %}
-        – Present
-      {% endif %}
+      {% endwith %}
     </p>
   </div>
   

@@ -89,7 +89,7 @@ class ProjectAdmin(ImageCroppingMixin, admin.ModelAdmin):
     # info on displaying multiple entries comes from http://stackoverflow.com/questions/9164610/custom-columns-using-django-admin
     # The count / most-recent-artifact columns read annotations set in
     # get_queryset() (sortable) rather than the per-row model methods (#1346).
-    list_display = ('name', 'is_visible', 'get_display_thumbnail', 'start_date', 'end_date', 'has_ended',
+    list_display = ('name', 'is_visible', 'get_display_thumbnail', 'start_date', 'end_date', 'status', 'keep_active',
                     'contributor_count', 'people_count',
                     'current_member_count', 'past_member_count',
                     'most_recent_artifact_date', 'most_recent_artifact_type',
@@ -106,12 +106,12 @@ class ProjectAdmin(ImageCroppingMixin, admin.ModelAdmin):
 
     fieldsets = [
         (None,                      {'fields': ['name', 'display_short_name', 'short_name', 'is_visible']}),
-        ('About',                   {'fields': ['start_date', 'end_date', 'summary', 'about', 'gallery_image', 'cropping', 'thumbnail_alt_text']}),
+        ('About',                   {'fields': ['start_date', 'end_date', 'keep_active', 'summary', 'about', 'gallery_image', 'cropping', 'thumbnail_alt_text']}),
         ('Links',                   {'fields': ['website', 'data_url', 'featured_video', 'featured_code_repo_url']}),
         ('Associations',            {'fields': ['project_umbrellas', 'keywords']}),
     ]
     
-    list_filter = (ActiveProjectsFilter, 'is_visible')
+    list_filter = (ActiveProjectsFilter, 'is_visible', 'keep_active')
 
     def get_queryset(self, request):
         """Collapse the Project changelist's ~10 per-row count/aggregate columns
@@ -132,7 +132,8 @@ class ProjectAdmin(ImageCroppingMixin, admin.ModelAdmin):
                 .order_by('-date').values('date')[:1]
             )
 
-        return (super().get_queryset(request).annotate(
+        # with_activity() backs the Status column without a query per row (#1473).
+        return (super().get_queryset(request).with_activity().annotate(
             _pub_count=related_count_subquery(Publication, 'projects'),
             _talk_count=related_count_subquery(Talk, 'projects'),
             _video_count=related_count_subquery(Video, 'projects'),
@@ -157,6 +158,15 @@ class ProjectAdmin(ImageCroppingMixin, admin.ModelAdmin):
         ))
 
     # --- Annotation-backed changelist columns (sortable; see get_queryset) ---
+
+    def status(self, obj):
+        """Derived Active/Past status shown on the public site (#1473)."""
+        if obj.has_ended():
+            return 'Past (end date)'
+        if obj.is_past():
+            return 'Past (inactive)'
+        return 'Active'
+    status.short_description = 'Status'
 
     def pub_count(self, obj):
         return obj._pub_count

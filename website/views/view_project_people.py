@@ -54,7 +54,7 @@ def _build_projects_payload():
             "id": project.id,
             "name": project.name,
             "short_name": project.short_name,
-            "is_active": not project.has_ended(),
+            "is_active": not project.is_past(),
             "people_count": project.num_people,
         }
         for project in projects

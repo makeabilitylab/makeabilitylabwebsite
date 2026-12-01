@@ -1,5 +1,4 @@
 from django.conf import settings # for access to settings variables, see https://docs.djangoproject.com/en/4.0/topics/settings/#using-settings-in-python-code
-from django.utils import timezone # for timezone-aware date operations
 from website.models import Project, ProjectUmbrella, Publication
 from django.db.models import Count, Q # see https://docs.djangoproject.com/en/4.2/topics/db/aggregation/
 from django.db.models import OuterRef, Subquery, F
@@ -16,25 +15,21 @@ def project_listing(request):
     func_start_time = time.perf_counter()
     _logger.debug(f"Starting views/projects at {func_start_time:0.4f}")
 
-    # Get today's date for filtering completed projects
-    today = timezone.localdate()
-
     # Get the most recent publication date for each project
     latest_publication_dates = Publication.objects.filter(projects=OuterRef('pk')).order_by('-date')
 
-    # Get all visible, active projects (i.e., marked is_visible and with no end
-    # date OR an end date today or in the future; same rule as
-    # Project.has_ended()), ordered by most recent pub date. Visibility is governed solely by the is_visible flag (#1300).
-    # nulls_last keeps a visible project that has no publication yet from
-    # sorting to the top.
-    active_projects = (Project.objects.filter(is_visible=True)
-                .filter(Q(end_date__isnull=True) | Q(end_date__gte=today))
+    # Split visible projects into Active and Past using the derived status
+    # (#1473): an explicit end_date wins; otherwise a project goes Past after a
+    # year with no new artifact or news unless it's marked keep_active. Same rule
+    # as Project.is_past(). Each section is ordered by most recent pub date;
+    # nulls_last keeps a project with no publication yet from sorting to the top.
+    # Visibility is governed solely by the is_visible flag (#1300).
+    visible_projects = Project.objects.filter(is_visible=True)
+    active_projects = (visible_projects.active()
                 .annotate(most_recent_publication=Subquery(latest_publication_dates.values('date')[:1]))
                 .order_by(F('most_recent_publication').desc(nulls_last=True), 'id').distinct())
 
-    # Get visible, completed projects (an end date before today),
-    # ordered by most recent pub date
-    completed_projects = (Project.objects.filter(is_visible=True, end_date__isnull=False, end_date__lt=today)
+    past_projects = (visible_projects.past()
                 .annotate(most_recent_publication=Subquery(latest_publication_dates.values('date')[:1]))
                 .order_by(F('most_recent_publication').desc(nulls_last=True), 'id').distinct())
     
@@ -58,7 +53,7 @@ def project_listing(request):
                                                                        key=lambda item: len(item[1]), reverse=True)}
 
     context = {'active_projects': active_projects,
-               'completed_projects': completed_projects,
+               'past_projects': past_projects,
                'map_project_umbrella_to_projects': sorted_map_project_umbrella_to_projects,
                'debug': settings.DEBUG,
                'navbar_white': True}
@@ -80,7 +75,7 @@ def project_listing(request):
     _logger.debug(f"Took {render_func_end_time - render_func_start_time:0.4f} seconds to create render_response")
 
     func_end_time = time.perf_counter()
-    num_projects = len(active_projects) + len(completed_projects)
+    num_projects = len(active_projects) + len(past_projects)
     _logger.debug(f"Prepared {num_projects} projects for views/projects in {func_end_time - func_start_time:0.4f} seconds")
     context['render_time'] = func_end_time - func_start_time
 
