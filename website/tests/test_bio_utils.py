@@ -1,16 +1,21 @@
 """
 Tests for website.utils.bio_utils.auto_generate_bio and its helpers.
 
-Tests use mocks rather than real Person/Position records so they don't have to
-navigate Person.save() side-effects (random image assignment, file I/O); the
-unit under test is pure presentation logic.
+Most tests use mocks rather than real Person/Position records so they don't
+have to navigate Person.save() side-effects (random image assignment, file
+I/O); the unit under test is pure presentation logic. MemberBioVisibilityTests
+is the exception: a DB-backed regression test that renders the real member page.
 """
 
 from datetime import date, timedelta
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
+from django.urls import reverse
 
+from website.models import Position, Project, ProjectRole
+from website.models.position import Title
+from website.tests.base import DatabaseTestCase
 from website.utils.bio_utils import (
     _join_with_oxford_comma,
     auto_generate_bio,
@@ -286,10 +291,13 @@ class ContributionsSentenceTests(SimpleTestCase):
 
     def test_hidden_projects_are_not_named(self):
         """Hidden (private) projects must not leak into the public bio."""
+        # The hidden projects sort BEFORE the visible one, so an implementation
+        # that filters the count but takes names from the unfiltered sorted
+        # list would name a hidden project here.
         projs = [
-            _make_project("Public One", "publicone"),
-            _make_project("Secret", "secret", is_visible=False),
-            _make_project("Unset", "unset", is_visible=None),
+            _make_project("Zulu Public", "zulupublic"),
+            _make_project("Alpha Hidden", "alphahidden", is_visible=False),
+            _make_project("Bravo Unset", "bravounset", is_visible=None),
         ]
         person = _make_person(
             is_current_member=True,
@@ -299,9 +307,28 @@ class ContributionsSentenceTests(SimpleTestCase):
         )
         bio = auto_generate_bio(person)
         self.assertIn("a project called <a href=", bio)
-        self.assertIn(">Public One</a>", bio)
-        self.assertNotIn("Secret", bio)
-        self.assertNotIn("Unset", bio)
+        self.assertIn(">Zulu Public</a>", bio)
+        self.assertNotIn("Alpha Hidden", bio)
+        self.assertNotIn("Bravo Unset", bio)
+
+    def test_hidden_projects_excluded_from_multi_project_count(self):
+        """Count and names on the multi-project path ignore hidden projects."""
+        projs = [
+            _make_project("Alpha Hidden", "alphahidden", is_visible=False),
+            _make_project("Mike Public", "mikepublic"),
+            _make_project("Zulu Public", "zulupublic"),
+        ]
+        person = _make_person(
+            is_current_member=True,
+            is_active=True,
+            current_title="Undergrad",
+            projects=projs,
+        )
+        bio = auto_generate_bio(person)
+        self.assertIn("2 projects:", bio)
+        self.assertIn(">Mike Public</a>", bio)
+        self.assertIn(">Zulu Public</a>", bio)
+        self.assertNotIn("Alpha Hidden", bio)
 
     def test_only_hidden_projects_and_no_pubs_has_no_contributions(self):
         person = _make_person(
@@ -560,3 +587,41 @@ class HumanizeDurationTests(SimpleTestCase):
             result.endswith(" years"),
             msg=f"Expected a years string, got {result!r}",
         )
+
+
+class MemberBioVisibilityTests(DatabaseTestCase):
+    """DB-backed regression: the rendered member page never names a hidden project.
+
+    Exercises the real Person.get_projects and the member view, which the
+    mock-based tests above cannot. Covers the bio, the meta description built
+    from it, and the projects grid.
+    """
+
+    def test_member_page_does_not_name_hidden_projects(self):
+        person = self.make_person(first_name="Probe", last_name="Person")
+        Position.objects.create(
+            person=person, start_date=date(2020, 1, 1), title=Title.PHD_STUDENT
+        )
+        shown = self.make_project(name="Zq Shown", is_visible=True)
+        hidden = self.make_project(name="Zq Hidden", is_visible=False)
+        unset = self.make_project(name="Zq Unset", is_visible=True)
+        # Legacy NULL row: update() bypasses Project.save()'s normalization.
+        Project.objects.filter(pk=unset.pk).update(is_visible=None)
+        for proj in (shown, hidden, unset):
+            ProjectRole.objects.create(
+                person=person, project=proj, start_date=date(2021, 1, 1)
+            )
+        person.refresh_from_db()
+
+        response = self.client.get(
+            reverse(
+                "website:member_by_name",
+                kwargs={"member_name": person.url_name},
+            )
+        )
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn("a project called", html)
+        self.assertIn("Zq Shown", html)
+        self.assertNotIn("Zq Hidden", html)
+        self.assertNotIn("Zq Unset", html)
