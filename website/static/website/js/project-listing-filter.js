@@ -59,6 +59,9 @@ const ProjectFilter = (function() {
   /** Animation duration in milliseconds */
   const FADE_DURATION = 500; // Match with CSS transition duration for .project-card
 
+  /** Separator between umbrella names in a card's data-project-keywords */
+  const KEYWORD_DELIMITER = '|';
+
 
   // ==========================================================================
   // INITIALIZATION
@@ -254,8 +257,7 @@ const ProjectFilter = (function() {
     let completedVisibleCount = 0;
 
     elements.projectCards.forEach(function(card) {
-      const keywords = card.dataset.projectKeywords || '';
-      const matches = keywords.indexOf(filterKeyword) !== -1;
+      const matches = cardHasTopic(card, filterKeyword);
       const isInActiveGrid = elements.activeGrid && elements.activeGrid.contains(card);
 
       if (matches) {
@@ -272,6 +274,31 @@ const ProjectFilter = (function() {
 
     // Update empty state messages
     updateEmptyStates(activeVisibleCount, completedVisibleCount);
+  }
+
+
+  /**
+   * Whether a card belongs to the given topic. data-project-keywords holds the
+   * card's umbrella short names joined with KEYWORD_DELIMITER (see
+   * display_project_snippet.html), so we split and compare whole names.
+   * A substring test would let "Design" match "Maker/Design Tools" (#1474).
+   *
+   * @private
+   * @param {HTMLElement} card - A .project-card element
+   * @param {string} filterKeyword - An umbrella short name (a button's data-filter)
+   * @returns {boolean} True if the card is tagged with exactly that name
+   *
+   * @example
+   * // <article data-project-keywords="Maker/Design Tools|Accessibility">
+   * cardHasTopic(card, 'Design');        // false
+   * cardHasTopic(card, 'Accessibility'); // true
+   */
+  function cardHasTopic(card, filterKeyword) {
+    const raw = card.dataset.projectKeywords || '';
+    if (raw === '') {
+      return false;
+    }
+    return raw.split(KEYWORD_DELIMITER).indexOf(filterKeyword) !== -1;
   }
 
 
@@ -378,7 +405,7 @@ const ProjectFilter = (function() {
    */
   function showResetButton() {
     if (elements.resetButton) {
-      elements.resetButton.style.display = 'flex';
+      elements.resetButton.hidden = false;
     }
   }
 
@@ -390,7 +417,7 @@ const ProjectFilter = (function() {
    */
   function hideResetButton() {
     if (elements.resetButton) {
-      elements.resetButton.style.display = 'none';
+      elements.resetButton.hidden = true;
     }
   }
 
