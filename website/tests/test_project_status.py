@@ -1,0 +1,55 @@
+"""
+Tests that every place deciding whether a Project is "active" or "completed"
+agrees, especially on the boundary day.
+
+The canonical rule is ``Project.has_ended()``: a project has ended once its
+``end_date`` is strictly in the past (``end_date < today``), so a project is
+still active on its end date itself. This matches ``Position``'s rule.
+
+Before this was pinned, three call sites disagreed:
+
+  * ``has_ended()`` (project page chip) used ``end_date < today``;
+  * the projects listing used ``end_date <= today`` for "completed", so a
+    project ending today was listed as Completed while its page said Active;
+  * the landing page required ``end_date IS NULL``, so a project with a future
+    end date was Active on the listing but missing from the landing page.
+"""
+
+from datetime import timedelta
+
+from django.urls import reverse
+from django.utils import timezone
+
+from website.tests.base import DatabaseTestCase
+
+
+class ProjectStatusConsistencyTests(DatabaseTestCase):
+    """has_ended(), the projects listing, and the landing page agree."""
+
+    def setUp(self):
+        today = timezone.localdate()
+        self.ongoing = self.make_project(name="Ongoing", is_visible=True)
+        self.ends_future = self.make_project(
+            name="Ends Future", is_visible=True, end_date=today + timedelta(days=30))
+        self.ends_today = self.make_project(
+            name="Ends Today", is_visible=True, end_date=today)
+        self.ended = self.make_project(
+            name="Ended", is_visible=True, end_date=today - timedelta(days=1))
+        self.active = [self.ongoing, self.ends_future, self.ends_today]
+
+    def test_has_ended_boundary(self):
+        for project in self.active:
+            self.assertFalse(project.has_ended(), project.name)
+        self.assertTrue(self.ended.has_ended())
+
+    def test_listing_splits_on_has_ended(self):
+        response = self.client.get(reverse("website:projects"))
+        active_ids = {p.id for p in response.context["active_projects"]}
+        completed_ids = {p.id for p in response.context["completed_projects"]}
+        self.assertEqual(active_ids, {p.id for p in self.active})
+        self.assertEqual(completed_ids, {self.ended.id})
+
+    def test_landing_page_shows_all_active(self):
+        response = self.client.get(reverse("website:index"))
+        shown_ids = {p.id for p in response.context["projects"]}
+        self.assertEqual(shown_ids, {p.id for p in self.active})

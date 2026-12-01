@@ -489,8 +489,13 @@ class Project(models.Model):
         return self.get_most_recent_artifact() is not None
 
     def has_ended(self):
-        """Returns true if the project has ended"""
-        return self.end_date is not None and self.end_date < date.today()
+        """
+        Returns true if the project has ended, i.e., its end_date is strictly in
+        the past (a project is still active on its end date). This is the
+        canonical rule; the projects listing and landing page querysets mirror
+        it (pinned by tests/test_project_status.py).
+        """
+        return self.end_date is not None and self.end_date < timezone.localdate()
 
     def get_most_recent_artifact_date(self):
         """

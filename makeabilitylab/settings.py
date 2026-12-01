@@ -228,8 +228,8 @@ if DJANGO_ENV in ('PROD', 'TEST'):
     CSRF_COOKIE_SECURE = True
 
 # Makeability Lab Global Variables, including Makeability Lab version
-ML_WEBSITE_VERSION = "2.35.5" # Keep this updated with each release and also change the short description below
-ML_WEBSITE_VERSION_DESCRIPTION = "Each of the three login-throttle pages under Administration (Access attempts, logs, failures) now explains what it records and how to unlock an account."
+ML_WEBSITE_VERSION = "2.35.6" # Keep this updated with each release and also change the short description below
+ML_WEBSITE_VERSION_DESCRIPTION = "A project now counts as active through its end date everywhere: its page, the Projects listing, and the landing page agree."
 DATE_MAKEABILITYLAB_FORMED = datetime.date(2012, 1, 1)  # Date Makeability Lab was formed
 MAX_BANNERS = 7 # Maximum number of banners on a page
 
