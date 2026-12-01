@@ -99,10 +99,11 @@ def _make_link_person(first_name, last_name, url_name):
     return p
 
 
-def _make_project(name, short_name):
+def _make_project(name, short_name, is_visible=True):
     p = MagicMock()
     p.name = name
     p.short_name = short_name
+    p.is_visible = is_visible
     return p
 
 
@@ -282,6 +283,36 @@ class ContributionsSentenceTests(SimpleTestCase):
         bio = auto_generate_bio(person)
         self.assertIn("They contributed to a project called <a href=", bio)
         self.assertIn(">Sound Watch</a>.", bio)
+
+    def test_hidden_projects_are_not_named(self):
+        """Hidden (private) projects must not leak into the public bio."""
+        projs = [
+            _make_project("Public One", "publicone"),
+            _make_project("Secret", "secret", is_visible=False),
+            _make_project("Unset", "unset", is_visible=None),
+        ]
+        person = _make_person(
+            is_current_member=True,
+            is_active=True,
+            current_title="Undergrad",
+            projects=projs,
+        )
+        bio = auto_generate_bio(person)
+        self.assertIn("a project called <a href=", bio)
+        self.assertIn(">Public One</a>", bio)
+        self.assertNotIn("Secret", bio)
+        self.assertNotIn("Unset", bio)
+
+    def test_only_hidden_projects_and_no_pubs_has_no_contributions(self):
+        person = _make_person(
+            is_current_member=True,
+            is_active=True,
+            current_title="Undergrad",
+            projects=[_make_project("Secret", "secret", is_visible=False)],
+        )
+        bio = auto_generate_bio(person)
+        self.assertNotIn("contributed to", bio)
+        self.assertNotIn("Secret", bio)
 
     def test_two_projects_uses_and(self):
         projs = [
