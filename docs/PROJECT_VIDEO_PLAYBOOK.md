@@ -13,35 +13,51 @@ December 2026 after a batch of new pages; scripts are in `scripts/video/`.
 3. **Every video banner has a poster image** (`Banner.image`) and **alt text** (`Banner.alt_text`).
    The poster is what reduced-motion visitors and slow connections see; alt text is what screen
    readers announce (the video itself is `aria-hidden`).
-4. **Small files.** Hero loops target ≤ 2.5 MB (hard cap 4 MB). Never upload a `.mov` or a
-   full-length video as a banner. (Server-side enforcement is tracked in
-   [#1468](https://github.com/makeabilitylab/makeabilitylabwebsite/issues/1468).)
+4. **Small files.** Hero loops target ≤ 2.5 MB (hard cap 4 MB; `make_hero.sh` warns over the
+   target and fails over the cap). Never upload a `.mov` or a full-length video as a banner. Until
+   server-side enforcement lands
+   ([#1468](https://github.com/makeabilitylab/makeabilitylabwebsite/issues/1468)), the admin form
+   still says "ideally 10MB or less" and accepts `.mov`; follow this rule, not the form.
 5. **Every project page links an official YouTube video** (`Project.featured_video`). Prefer the lab
    channel ([@MakeabilityLab](https://www.youtube.com/@makeabilitylab)); if a video exists only on a
    student's personal channel, re-upload to the lab channel with the prologue. A conference
    channel upload (e.g. ACM SIGCHI) is fine to link when it is the only official version.
-6. **No identifiable study participants** in public footage unless releases cover web use.
-7. **Unpublished work stays hidden** (`is_visible` off) until accepted. Note: hidden project names
-   must not leak elsewhere (member bios filter them out as of
-   [#1469](https://github.com/makeabilitylab/makeabilitylabwebsite/pull/1469)).
+6. **The poster and gallery thumbnail show the payoff.** Pick the still where the system's effect
+   is visible (e.g. for a translation app, the translated sign, not the original). Both stills are
+   frame 0 of the loop; set `STILL_AT` so the loop starts on that moment (step 3).
+7. **No identifiable study participants** in public footage unless releases cover web use.
+8. **Unpublished work stays hidden** (`is_visible` off) until accepted. A hidden project's name
+   must not appear anywhere public. Check member bios on the live site: they list a person's
+   projects, and filtering out hidden ones is proposed in
+   [#1469](https://github.com/makeabilitylab/makeabilitylabwebsite/pull/1469); if that has not
+   merged, a hidden project's name shows there. Uploaded files are public under `/media/` even when
+   the project is hidden (the gallery thumbnail keeps its filename), so give media for unpublished
+   work a neutral filename, or upload it when the project goes public.
 
 ## How the hero renders (why the spec is what it is)
 
-The hero is **500 px tall at every viewport width**, one MP4, `object-fit: cover`, centered
-(`website/templates/website/base.html`). So phones see a narrow vertical slice from the middle and
-wide monitors see a thin horizontal band. A **2:1 master (1600×800)** is the best compromise. Keep the
-subject in the center ~576×312 px of the master (visible on every screen), and keep the lower-left
-calm and dark (the title sits there over a gradient).
+The hero is **500 px tall at every viewport width**, one MP4, `object-fit: cover`, centered (markup
+in `website/templates/website/base.html`, sizing in `website/static/website/css/base.css`). So phones
+see a narrow vertical slice from the middle and wide monitors see a thin horizontal band. A **2:1
+master (1600×800)** is the best compromise. Keep the subject in the **center ~360×312 px** of the
+master, and keep the lower-left calm and dark (the title sits there over a gradient).
+
+Why 360 px wide: on a project page the video shows the center 576×312 at its tightest, but two
+views are tighter. The poster (1600×500, what reduced-motion visitors see) is shown at 1:1, so a
+360 px phone sees only its center 360 px. The landing page (`index.css`) shows the video at its
+natural 1600 px width, so a banner also marked *landing page* shows only the center 360 px of the
+master on a 360 px phone.
 
 ## Steps
 
 ### 1. Find the source video
 
-Use the original export, not a YouTube re-download. Places to look: Jon's `Dropbox/Talks/<talk>/`
-folders (videos get copied there while building talks), the project's Slack channel, the student's
+Use the original export, not a YouTube re-download. Places to look: the PI's talk folders
+(videos get copied there while building talks), the project's Slack channel, the student's
 Drive, and the camera-ready supplement. Ask the first author if none is found.
 
-Install tools once (no sudo needed): `uv tool install yt-dlp` and an ffmpeg build with libx264.
+Install tools once (no sudo needed): `uv tool install yt-dlp` and an ffmpeg build with libx264
+(includes `ffprobe`). The scripts also use `bash` and `awk`; they run on Linux and macOS.
 
 ### 2. Pick the moment
 
@@ -49,28 +65,40 @@ Make a contact sheet and choose an 8–12 s segment that captures the essence of
 no text on screen and gentle motion (at most ~1 cut every 1.5–3 s, nothing flashing):
 
 ```bash
-ffmpeg -i src.mp4 -vf "fps=1/5,scale=320:-2,drawtext=text='%{pts\:hms}':x=5:y=5:fontsize=18:fontcolor=yellow,tile=8x5" -frames:v 1 sheet.jpg
+ffmpeg -i src.mp4 -vf "fps=1/5,scale=320:-2,drawtext=text='%{pts\:hms}':x=5:y=5:fontsize=18:fontcolor=yellow,tile=8x5" sheet_%02d.jpg
 ```
+
+Each sheet covers 200 s (40 tiles, one per 5 s), so a long video gives several sheets.
 
 Then re-sheet the candidate range at 1 fps to pick exact in/out points.
 
 ### 3. Render the hero loop, poster, and gallery thumbnail
 
 ```bash
-scripts/video/make_hero.sh ~/hero <slug> src.mp4 <in_sec> <out_sec> [speed] [ypos] [extra_vf]
+[STILL_AT=<sec>] scripts/video/make_hero.sh ~/hero <slug> src.mp4 <in_sec> <out_sec> [speed] [ypos] [extra_vf]
 ```
 
 - Fast cuts or short clips: slow down (`speed` 0.5–0.85).
 - App with side panels or toolbars: pre-crop to the canvas first (`ffmpeg -vf crop=W:H:X:Y`).
 - Low-frame-rate sources (e.g. 2 fps scan tours): add `minterpolate=fps=30:mi_mode=blend`.
+- Sources wider than 2:1 are cropped to 2:1 from the center; `ypos` applies only to taller ones.
+- The loop is 1 s shorter than the cut (after `speed`); the first second crossfades over the end.
+- **Choose the still (rule 6).** The poster and thumbnail are frame 0. Make a sheet of the first
+  render (`ffmpeg -i <slug>-hero.mp4 -vf "fps=2,scale=320:-2,drawtext=text='%{pts\:hms}':x=5:y=5:fontsize=18:fontcolor=yellow,tile=6x4" hero_%02d.jpg`),
+  find the payoff moment, and re-run with `STILL_AT=<seconds into the loop>`. The loop is rotated
+  to start there, so it stays seamless and the poster matches the first frame of playback.
+- Over 2.5 MB the script warns; over 4 MB it exits with an error. Shorten the cut or pick a
+  calmer segment rather than uploading it.
 
 Review every loop in a page that mimics the hero box (500 px tall, `object-fit: cover`, at ~1440 px
-and 390 px widths) before uploading.
+and 360 px widths), and look at the poster at 360 px too, before uploading.
 
 ### 4. Official YouTube video with prologue
 
+The logo animation is in the lab Dropbox under `MakeabilityLabLogos/LogoAnimation/`.
+
 ```bash
-LOGO=~/Dropbox/MakeabilityLabLogos/LogoAnimation/MakeabilityLab_LogoAnimation_v1.mp4 \
+LOGO=/path/to/MakeabilityLab_LogoAnimation_v1.mp4 \
   scripts/video/add_prologue.sh src.mp4 <Name>_<VENUE><YEAR>_MakeabilityLab.mp4
 ```
 
