@@ -65,7 +65,6 @@ BUILT_AT=$(date --iso-8601=seconds 2>/dev/null || echo "unknown")
 printf '{"git_sha": "%s", "built_at": "%s"}\n' "$GIT_SHA" "$BUILT_AT" > build-info.json
 cat build-info.json
 
-# Collect static files
 echo "****************** STEP 0/5: docker-entrypoint.sh ************************"
 echo "0. Printing environment variables visible to Django"
 echo "******************************************"
@@ -162,6 +161,12 @@ echo "****************** STEP 4.10/5: docker-entrypoint.sh *********************
 echo "4.10 Running 'python manage.py setup_admin_groups' to create/refresh the Editors and Contributors admin groups (#1125)"
 echo "******************************************"
 python manage.py setup_admin_groups
+
+echo "****************** STEP 4.10a/5: docker-entrypoint.sh ************************"
+echo "4.10a Running 'python manage.py sanitize_rich_text_fields' to clean stored HTML in bio/about/description fields"
+echo "******************************************"
+# Idempotent: rows that are already clean are skipped. Logs model + pk only.
+python manage.py sanitize_rich_text_fields || echo "sanitize_rich_text_fields failed; continuing startup"
 
 echo "****************** STEP 4.10b/5: docker-entrypoint.sh ************************"
 echo "4.10b Running 'python manage.py restandardize_artifact_filenames' to rename legacy talk/poster/pub files to the standardized scheme (#1401/#1404)"

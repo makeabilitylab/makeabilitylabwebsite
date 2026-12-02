@@ -19,6 +19,7 @@ from django.utils import timezone
 from django.utils.functional import cached_property 
 
 from django.utils.safestring import mark_safe # for the html we use in help_text
+from website.utils.html_sanitize import sanitize_rich_text
 
 import os # for joining paths
 from uuid import uuid4 # for generating unique filenames
@@ -707,6 +708,11 @@ class Person(models.Model):
                 Person.objects.filter(url_name=candidate).exclude(pk=self.pk).exists()
             ),
         )
+
+        # The bio is rendered as HTML on the member page, so clean it against
+        # the allowlist first (website/utils/html_sanitize.py). Done before the
+        # comparison below so that stripping markup does not count as an edit.
+        self.bio = sanitize_rich_text(self.bio)
 
         # Next, automatically set the bio_date_modified field
         if self.pk is not None: # checks if this is an existing object

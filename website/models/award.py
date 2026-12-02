@@ -5,6 +5,7 @@ from image_cropping import ImageRatioField
 
 from website.utils.fileutils import UniquePathAndRename
 from website.utils.upload_validators import validate_image_upload
+from website.utils.html_sanitize import sanitize_rich_text
 
 
 class AwardType(models.TextChoices):
@@ -157,6 +158,12 @@ class Award(models.Model):
             if self.get_thumbnail_project():
                 return 'thumbnail'
         return 'medal'
+
+    def save(self, *args, **kwargs):
+        """Clean ``description`` before storing it: the Awards page outputs it
+        as HTML (see website/utils/html_sanitize.py)."""
+        self.description = sanitize_rich_text(self.description)
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.get_honorees() or 'Unknown'} — {self.title} ({self.date.year})"
