@@ -13,6 +13,7 @@ attribute value: checking the raw response text would pass even when the
 browser would decode the value back into live markup.
 """
 
+import re
 from html.parser import HTMLParser
 from datetime import date
 from io import StringIO
@@ -116,6 +117,18 @@ class SanitizeRichTextTests(SimpleTestCase):
                 once = sanitize_rich_text(raw)
                 self.assertEqual(sanitize_rich_text(once), once)
         self.assertEqual(sanitize_rich_text("<h4>Title<pre><h2>Sub"), "<h4>Title</h4><h2>Sub</h2>")
+
+    def test_clean_input_takes_one_pass_and_dirty_input_one_more_to_confirm(self):
+        """A stored, already-clean value (every row on every container start)
+        costs one nh3 call; a changed value needs a second to show it is stable."""
+        import nh3
+        cases = (("<p>Hello <b>there</b></p>", 1), ("<p onclick='x()'>Hi</p>", 2),
+                 ("<h4>Title<pre><h2>Sub", 3))
+        for raw, calls in cases:
+            with self.subTest(raw=raw):
+                with mock.patch("nh3.clean", wraps=nh3.clean) as clean:
+                    sanitize_rich_text(raw)
+                self.assertEqual(clean.call_count, calls)
 
     def test_style_class_id_and_target_attributes_are_removed(self):
         cleaned = sanitize_rich_text(
@@ -279,7 +292,8 @@ class SanitizeCommandTests(DatabaseTestCase):
     def test_entrypoint_runs_it_as_a_dry_run_for_now(self):
         """Writes stay off until the dry-run log has been reviewed on both servers."""
         from pathlib import Path
-        entrypoint = (Path(__file__).resolve().parents[2] / "docker-entrypoint.sh").read_text()
+        entrypoint = (Path(__file__).resolve().parents[2] / "docker-entrypoint.sh").read_text(
+            encoding="utf-8")
         runs = [line.strip() for line in entrypoint.splitlines()
                 if line.strip().startswith("python manage.py sanitize_rich_text_fields")]
         self.assertEqual(len(runs), 1, runs)
@@ -302,6 +316,30 @@ class SanitizeCommandTests(DatabaseTestCase):
                 # ...but never the content or an attribute value.
                 for secret in ("BIOTEXT", "ATTRVALUE", "IFRAMESRC", "x()"):
                     self.assertNotIn(secret, joined)
+
+    def test_stored_text_that_parses_as_a_tag_never_reaches_the_log(self):
+        Person.objects.filter(pk=self.person.pk).update(
+            bio="Contact me <jane.doe@example.edu> today <TODO: private note>")
+        for args in (("--dry-run",), ()):
+            with self.subTest(args=args):
+                with self.assertLogs(self.LOGGER, level="INFO") as logs:
+                    self._run(*args)
+                joined = "\n".join(logs.output)
+                self.assertIn(f"Person pk={self.person.pk}", joined)
+                for secret in ("jane", "example.edu", "todo", "private", "note"):
+                    self.assertNotIn(secret, joined.lower())
+
+    def test_a_row_whose_removed_markup_cannot_be_described_is_still_cleaned_once(self):
+        """Describing what was removed is for the log only: if it fails the row
+        is still written, and counted as changed, not also as failed."""
+        target = "website.management.commands.sanitize_rich_text_fields.removed_markup"
+        with mock.patch(target, side_effect=RuntimeError("boom")), \
+                self.assertLogs(self.LOGGER, level="INFO") as logs:
+            out = self._run()
+        self.assertIn("Person: 1 row(s) changed\n", out)
+        self.assertNotIn("failed", out)
+        self.assertEqual(Person.objects.get(pk=self.person.pk).bio, "<p>Bio</p>")
+        self.assertIn("removed: unavailable", "\n".join(logs.output))
 
     def test_removed_markup_lists_tag_and_attribute_names(self):
         from website.management.commands.sanitize_rich_text_fields import removed_markup
@@ -543,3 +581,71 @@ class CitationPopoverTests(DatabaseTestCase):
         # The action buttons after the citation are still there, i.e. the
         # attribute was not cut short.
         self.assertIn("Copy", collector.text)
+
+
+class RemovedMarkupTests(SimpleTestCase):
+    """removed_markup() is logged to debug.log, which is not private, so it may
+    name only tags and attributes from a fixed list of HTML names. Anything
+    else the parser reads as a name (stored prose, addresses, URLs, control
+    characters) is only counted."""
+
+    SHAPE = re.compile(
+        r"^tags=[a-z0-9,]*( \(other: \d+\))? attributes=[a-z0-9.,*:-]*( \(other: \d+\))?$")
+
+    def removed(self, raw):
+        from website.management.commands.sanitize_rich_text_fields import removed_markup
+        return removed_markup(raw, sanitize_rich_text(raw))
+
+    def test_names_that_are_not_html_are_counted_not_logged(self):
+        cases = {
+            "Contact me <jane.doe@example.edu> today": "tags= (other: 1) attributes=",
+            "see <https://example.org/secret?token=abc> ok":
+                "tags= (other: 1) attributes= (other: 2)",
+            "if a<b and c>d then": "tags= attributes= (other: 2)",
+            "<TODO: private note>": "tags= (other: 1) attributes= (other: 2)",
+            "<img alt=Private Draft src=x>": "tags= attributes= (other: 1)",
+            "<p secretword>x</p>": "tags= attributes= (other: 1)",
+            "<my-password-is-hunter2>x": "tags= (other: 1) attributes=",
+            "<secretword>x</secretword>": "tags= (other: 1) attributes=",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(self.removed(raw), expected)
+
+    def test_control_characters_never_reach_the_log(self):
+        for raw in ("<a\x1b[2J\x1b[31mFAKE>x</a>", "<p\x0bvt>x</p>", "<p\u2028ls>x</p>",
+                    "<p x\x1b[31m=1>y</p>"):
+            with self.subTest(raw=repr(raw)):
+                out = self.removed(raw)
+                self.assertRegex(out, self.SHAPE)
+                self.assertFalse([ch for ch in out if ord(ch) < 0x20 or ord(ch) > 0x7E], out)
+                self.assertNotIn("fake", out.lower())
+
+    def test_output_length_is_bounded_whatever_the_name_length(self):
+        out = self.removed("<" + "a" * 4000 + " " + "b" * 4000 + "=1>x")
+        self.assertEqual(out, "tags= (other: 1) attributes= (other: 1)")
+
+    def test_data_and_aria_attributes_are_named_by_family_only(self):
+        self.assertEqual(self.removed('<p data-secret-thing="1" aria-label="x">t</p>'),
+                         "tags= attributes=p.aria-*,p.data-*")
+
+    def test_known_names_are_listed(self):
+        self.assertEqual(
+            self.removed('<div style="x"><script>a()</script><iframe src="https://e.org">'
+                         '</iframe><p onclick="v" onmouseover="w">t</p></div>'),
+            "tags=iframe,script attributes=div.style,iframe.src,p.onclick,p.onmouseover")
+
+    def test_markup_inside_raw_text_elements_is_not_reported_as_removed_tags(self):
+        """nh3 keeps it as escaped text; listing p or a as removed would suggest
+        allowlisted tags are being stripped."""
+        cases = {
+            '<iframe src="https://x"><p><a href="/y">fallback</a></p></iframe>':
+                "tags=iframe attributes=iframe.src",
+            "<textarea><p>example</p></textarea>": "tags=textarea attributes=",
+            "<title><b>t</b></title>ok": "tags=title attributes=",
+            "<noscript><p>n</p></noscript>ok": "tags=noscript attributes=",
+            "<xmp><p>x</p></xmp>ok": "tags=xmp attributes=",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(self.removed(raw), expected)

@@ -47,18 +47,22 @@ _MAX_CLEAN_PASSES = 5
 
 
 def _clean_to_fixpoint(value, **nh3_options):
-    """Run ``nh3.clean`` until the output stops changing (at most _MAX_CLEAN_PASSES).
+    """Run ``nh3.clean`` until a pass changes nothing (at most _MAX_CLEAN_PASSES).
 
-    One pass is usually enough, but for some mis-nested input the browser-style
-    parser re-nests the cleaned output differently on the next pass: e.g.
-    ``<h4>Title<pre><h2>Sub`` cleans to ``<h4>Title<h2>Sub</h2></h4>``, which
-    cleans to ``<h4>Title</h4><h2>Sub</h2>``. Every pass's output contains only
-    allowlisted markup, so stopping at the cap is still safe; looping just makes
-    ``clean(clean(x)) == clean(x)``, which Person's bio timestamp and the
-    backfill command rely on.
+    For some mis-nested input the browser-style parser re-nests the cleaned
+    output differently on the next pass: e.g. ``<h4>Title<pre><h2>Sub`` cleans
+    to ``<h4>Title<h2>Sub</h2></h4>``, which cleans to
+    ``<h4>Title</h4><h2>Sub</h2>``. Looping makes ``clean(clean(x)) ==
+    clean(x)``, which Person's bio timestamp and the backfill command rely on.
+
+    Cost: a value that is already clean (every stored row, on every container
+    start) takes one call. A value that changes takes at least two, because the
+    only way to know a pass's output is stable is to clean it once more. Every
+    pass's output contains only allowlisted markup, so stopping at the cap is
+    still safe.
     """
-    cleaned = nh3.clean(value, **nh3_options)
-    for _ in range(_MAX_CLEAN_PASSES - 1):
+    cleaned = value
+    for _ in range(_MAX_CLEAN_PASSES):
         again = nh3.clean(cleaned, **nh3_options)
         if again == cleaned:
             break
@@ -72,7 +76,8 @@ def sanitize_rich_text(value):
     ``None`` and ``""`` are returned unchanged so nullable fields keep their
     value. Text content is kept; disallowed tags are removed (``<table>``,
     ``<pre>``, ``<h1>`` ... are unwrapped, keeping their text), and so are the
-    *contents* of ``<script>``, ``<style>`` and ``<iframe>``. Every attribute
+    *contents* of ``<script>`` and ``<style>``. Markup inside an ``<iframe>``
+    or ``<textarea>`` is kept as escaped, visible text. Every attribute
     outside the allowlist goes, including ``style``, ``class``, ``id`` and
     ``target``. Every link gets ``rel="noopener noreferrer"``.
 

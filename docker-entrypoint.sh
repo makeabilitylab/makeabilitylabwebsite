@@ -165,7 +165,9 @@ echo "******************************************"
 # (never content) to debug.log. Writes get enabled in a later release (drop
 # --dry-run) once that output has been reviewed on both -test and prod and the
 # allowlist in website/utils/html_sanitize.py widened if real content needs it.
-# New and edited rows are already cleaned by each model's save().
+# New and edited rows are already cleaned by each model's save(), but rows
+# stored before that rule are NOT cleaned (and still render as stored) until
+# --dry-run is removed here. Removing it is a release-checklist item.
 python manage.py sanitize_rich_text_fields --dry-run || echo "sanitize_rich_text_fields failed; continuing startup"
 
 echo "****************** STEP 4.10b/5: docker-entrypoint.sh ************************"
