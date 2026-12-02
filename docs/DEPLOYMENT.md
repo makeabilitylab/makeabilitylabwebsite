@@ -90,7 +90,7 @@ in the repository's GitHub Actions tab (`gh run list --workflow=deploycse-test.y
 ### Image dependency: ffmpeg (banner videos, #1468)
 
 The image installs Debian's `ffmpeg` package (which also provides `ffprobe`) to
-convert uploaded banner videos. It adds about 330 MB, and the first build after
+convert uploaded banner videos. It grows the image by about 560 MB, and the first build after
 it was added is slow, because the new `apt` layer invalidates the cached `pip`
 layer.
 

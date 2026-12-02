@@ -63,6 +63,11 @@ class BannerAdminForm(forms.ModelForm):
 
     NO_FFMPEG_MESSAGE = ("This server cannot convert videos right now, so a banner video "
                          "must be 10 MB or less and is served as uploaded.")
+    # Replaces the field's help text while ffmpeg is missing: the normal text
+    # promises a conversion that can't happen.
+    NO_FFMPEG_HELP_TEXT = (NO_FFMPEG_MESSAGE + " Use a landscape MP4 (H.264) or WebM file, "
+                           "and please also add an image below: it is shown until the video "
+                           "loads and to visitors who prefer reduced motion.")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -72,10 +77,12 @@ class BannerAdminForm(forms.ModelForm):
         if field is not None:
             # Read by banner_video_size_check.js, which stops an oversized
             # upload before it is sent; the server checks again.
-            field.widget.attrs['data-max-upload-bytes'] = str(video_utils.MAX_UPLOAD_BYTES)
             field.widget.attrs['accept'] = '.mp4,.webm,.mov,.m4v,video/mp4,video/webm,video/quicktime'
-            if not video_utils.ffmpeg_available():
-                field.help_text = f"{self.NO_FFMPEG_MESSAGE} {field.help_text}"
+            if video_utils.ffmpeg_available():
+                field.widget.attrs['data-max-upload-bytes'] = str(video_utils.MAX_UPLOAD_BYTES)
+            else:
+                field.widget.attrs['data-max-upload-bytes'] = str(video_utils.MAX_SERVED_BYTES)
+                field.help_text = self.NO_FFMPEG_HELP_TEXT
 
     def clean_video(self):
         """Check a new upload and decide what to do with it. Stores nothing.
@@ -91,7 +98,7 @@ class BannerAdminForm(forms.ModelForm):
         validate_video_upload(value)  # extension + signature
         if value.size > video_utils.MAX_UPLOAD_BYTES:
             raise ValidationError(
-                f"This file is {value.size / 1_000_000:.0f} MB; a banner video upload can be "
+                f"This file is {value.size / 1_000_000:.1f} MB; a banner video upload can be "
                 f"at most {video_utils.MAX_UPLOAD_BYTES // 1_000_000} MB.",
                 code='video_upload_too_large')
 
@@ -120,14 +127,17 @@ class BannerAdminForm(forms.ModelForm):
 
         Clearing the video also clears the job and removes the original, so a
         job still running matches nothing when it finishes and can't put the
-        video back. A superseded original is deleted once the new one is
-        stored. Both happen after the commit, so a rollback keeps them.
+        video back. So does an upload stored directly (no ffmpeg), so "Convert
+        again" can't later replace it with a conversion of an older upload. A
+        superseded original is deleted once the new one is stored. Both happen
+        after the commit, so a rollback keeps them.
         """
         instance = self.instance
         upload = self._video_to_convert
         cleared = self.cleaned_data.get('video') is False
+        stored_directly = isinstance(self.cleaned_data.get('video'), UploadedFile)
         superseded = None
-        if upload is not None or cleared:
+        if upload is not None or cleared or stored_directly:
             if instance.video_original:
                 superseded = instance.video_original.name
             instance.video_conversion_error = ''

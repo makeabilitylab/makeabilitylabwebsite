@@ -132,9 +132,14 @@ class UploadCheckTests(SimpleTestCase):
         video_utils.check_upload(_info())  # no exception
 
     def test_rejects_clip_over_60_seconds(self):
-        with self.assertRaisesRegex(VideoRejected, "60"):
-            video_utils.check_upload(_info(duration=60.5))
+        with self.assertRaisesRegex(VideoRejected, r"60\.6 seconds long.*at most 60 seconds"):
+            video_utils.check_upload(_info(duration=60.6))
         video_utils.check_upload(_info(duration=60.0))
+
+    def test_clip_at_60_seconds_with_container_overhang_is_accepted(self):
+        # A real 60 s clip at 29.97 fps probes as 60.027 s (#1477 review).
+        video_utils.check_upload(_info(duration=60.027))
+        video_utils.check_upload(_info(duration=60.5))
 
     def test_rejects_frame_over_4096(self):
         with self.assertRaises(VideoRejected):
@@ -200,7 +205,9 @@ class CommandTests(SimpleTestCase):
             self.assertIn("-an", cmd)
             self.assertEqual(cmd[cmd.index("-movflags") + 1], "+faststart")
             self.assertEqual(cmd[cmd.index("-map_metadata") + 1], "-1")
-            self.assertEqual(cmd[cmd.index("-map") + 1], "0:v:0")
+            # Capital V: video streams that are not attached pictures, the same
+            # rule parse_probe uses. "0:v:0" can pick cover art (#1477 review).
+            self.assertEqual(cmd[cmd.index("-map") + 1], "0:V:0")
             self.assertEqual(cmd[-1], "/tmp/out.mp4")
         cmd = self._encode_cmd()
         self.assertEqual(cmd[cmd.index("-pix_fmt") + 1], "yuv420p")
@@ -223,9 +230,12 @@ class CommandTests(SimpleTestCase):
     def test_command_is_wrapped_in_timeout(self):
         for cmd in (self._encode_cmd(),
                     video_utils.build_copy_command("/tmp/in.mov", "/tmp/out.mp4", "mov")):
-            self.assertEqual(cmd[:2], ["timeout", str(video_utils.FFMPEG_TIMEOUT_SECONDS)])
-            self.assertEqual(cmd[2:5], ["nice", "-n", "10"])
-            self.assertEqual(cmd[5], "ffmpeg")
+            # -k: if ffmpeg ignores SIGTERM, timeout SIGKILLs it 10 s later
+            # instead of waiting (and being killed itself, orphaning ffmpeg).
+            self.assertEqual(cmd[:4], ["timeout", "-k", "10",
+                                       str(video_utils.FFMPEG_TIMEOUT_SECONDS)])
+            self.assertEqual(cmd[4:7], ["nice", "-n", "10"])
+            self.assertEqual(cmd[7], "ffmpeg")
 
     def test_encode_fits_inside_1600x900_without_cropping(self):
         vf = self._vf(self._encode_cmd())
@@ -312,6 +322,14 @@ class ConvertTests(SimpleTestCase):
         self.assertEqual(run.call_count, 1)
         self.assertEqual(result.size, 10_000_000)
 
+    def test_over_cap_stream_copy_falls_back_to_encode(self):
+        with mock.patch.object(video_utils, "run_ffmpeg",
+                               side_effect=self._writes(10_000_001, 2_000_000)) as run:
+            result = video_utils.convert(self.src, self.dst, "mov", _info(), 9_000_000)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(result.mode, "encode")
+        self.assertEqual(result.size, 2_000_000)
+
     def test_small_h264_is_stream_copied(self):
         with mock.patch.object(video_utils, "run_ffmpeg",
                                side_effect=self._writes(1_000_000)) as run:
@@ -320,17 +338,34 @@ class ConvertTests(SimpleTestCase):
         cmd = run.call_args.args[0]
         self.assertEqual(cmd[cmd.index("-c") + 1], "copy")
 
+    def test_failure_logs_stderr_tail_without_paths(self):
+        cmd = video_utils.build_copy_command(self.src, self.dst, "mov")
+        stderr = (f"{self.src}: Invalid data found when processing input\n"
+                  f"Error opening output {self.dst}\nboom at the end\n").encode()
+        with mock.patch.object(video_utils.subprocess, "run",
+                               return_value=_completed(returncode=1, stderr=stderr)), \
+                self.assertLogs("website.utils.video_utils", level="WARNING") as logs:
+            with self.assertRaises(ConversionError):
+                video_utils.run_ffmpeg(cmd)
+        text = "\n".join(logs.output)
+        self.assertIn("boom at the end", text)
+        self.assertIn("Invalid data found", text)
+        self.assertNotIn(self.src, text)
+        self.assertNotIn(self.dst, text)
+
     def test_conversion_fails_on_ffmpeg_error_and_on_timeout(self):
         cmd = video_utils.build_copy_command(self.src, self.dst, "mov")
         with mock.patch.object(video_utils.subprocess, "run",
                                return_value=_completed(returncode=1, stderr=b"boom")):
             with self.assertRaisesRegex(ConversionError, "status 1"):
                 video_utils.run_ffmpeg(cmd)
-        # coreutils `timeout` exits 124 when it kills ffmpeg.
-        with mock.patch.object(video_utils.subprocess, "run",
-                               return_value=_completed(returncode=124)):
-            with self.assertRaisesRegex(ConversionError, "timed out"):
-                video_utils.run_ffmpeg(cmd)
+        # coreutils `timeout` exits 124 when it stops ffmpeg; with -k it can
+        # end as 137 (128 + SIGKILL), or be reported as killed by signal 9.
+        for code in (124, 137, -9):
+            with mock.patch.object(video_utils.subprocess, "run",
+                                   return_value=_completed(returncode=code)):
+                with self.assertRaisesRegex(ConversionError, "timed out"):
+                    video_utils.run_ffmpeg(cmd)
         with mock.patch.object(video_utils.subprocess, "run",
                                side_effect=subprocess.TimeoutExpired("timeout", 330)):
             with self.assertRaisesRegex(ConversionError, "timed out"):
@@ -340,6 +375,31 @@ class ConvertTests(SimpleTestCase):
                                return_value=_completed(returncode=1)):
             with self.assertRaises(ConversionError):
                 video_utils.convert(self.src, self.dst, "mov", _info(codec="hevc"), 50_000_000)
+
+
+def _moov_children_udta_first(data):
+    """Return an MP4 with its moov box's children reordered so udta comes
+    right after mvhd, which makes ffmpeg list the attached picture first."""
+    import struct
+    pos, out = 0, []
+    while pos < len(data):
+        size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        if size == 1:
+            size = struct.unpack(">Q", data[pos + 8:pos + 16])[0]
+        elif size == 0:
+            size = len(data) - pos
+        box = data[pos:pos + size]
+        if kind == b"moov":
+            children, p = [], 8
+            while p < len(box):
+                child_size, child_kind = struct.unpack(">I4s", box[p:p + 8])
+                children.append((child_kind, box[p:p + child_size]))
+                p += child_size
+            children.sort(key=lambda c: {b"mvhd": 0, b"udta": 1}.get(c[0], 2))
+            box = box[:8] + b"".join(c[1] for c in children)
+        out.append(box)
+        pos += size
+    return b"".join(out)
 
 
 def _require_ffmpeg():
@@ -430,6 +490,27 @@ class RealFfmpegTests(SimpleTestCase):
         self.assertEqual(video["pix_fmt"], "yuv420p")
         self.assertEqual(video.get("color_transfer"), "bt709")
         self.assertEqual(video.get("color_primaries"), "bt709")
+
+    def test_cover_art_ahead_of_the_video_is_not_served(self):
+        """An MP4 whose attached picture is stream 0 (its udta box precedes the
+        video trak). probe() skips the picture; the commands must too."""
+        vid = self._make("v.mp4", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=2",
+                         "-c:v", "libx264", "-pix_fmt", "yuv420p")
+        cover = self._make("cover.png", "-f", "lavfi", "-i", "color=c=red:size=320x180",
+                           "-frames:v", "1")
+        art = self._make("art.mp4", "-i", vid, "-i", cover, "-map", "0", "-map", "1",
+                         "-c", "copy", "-disposition:v:1", "attached_pic")
+        crafted = os.path.join(self.tmp, "art-first.mp4")
+        with open(art, "rb") as f, open(crafted, "wb") as out:
+            out.write(_moov_children_udta_first(f.read()))
+        streams = self._streams(crafted)["streams"]
+        self.assertEqual(streams[0]["disposition"]["attached_pic"], 1, "fixture: art first")
+        info = video_utils.probe(crafted, "mov")
+        self.assertEqual(info.codec, "h264")
+        dst = os.path.join(self.tmp, "out.mp4")
+        video_utils.convert(crafted, dst, "mov", info, os.path.getsize(crafted))
+        out_streams = self._streams(dst)["streams"]
+        self.assertEqual([(x["codec_name"], x["width"]) for x in out_streams], [("h264", 640)])
 
     def test_garbage_file_is_rejected(self):
         path = os.path.join(self.tmp, "garbage.mp4")

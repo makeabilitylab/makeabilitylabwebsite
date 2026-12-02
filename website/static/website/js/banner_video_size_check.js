@@ -23,7 +23,7 @@
   var SELECTOR = 'input[type="file"][data-max-upload-bytes]';
 
   function formatMB(bytes) {
-    return (bytes / 1000000).toFixed(0) + ' MB';
+    return (bytes / 1000000).toFixed(1) + ' MB';
   }
 
   /** Returns the oversized File chosen in `input`, or null. */
@@ -64,16 +64,37 @@
       el.hidden = false;
       input.setAttribute('aria-invalid', 'true');
       if (el.id) {
-        input.setAttribute('aria-describedby', el.id);
+        setDescribedBy(input, el.id, true);
       }
       return true;
     }
     if (el) {
       el.textContent = '';
       el.hidden = true;
+      if (el.id) {
+        setDescribedBy(input, el.id, false);
+      }
     }
     input.removeAttribute('aria-invalid');
     return false;
+  }
+
+  /**
+   * Adds or removes one id in the input's aria-describedby, keeping the ids
+   * already there (Django links the help text that way).
+   */
+  function setDescribedBy(input, id, present) {
+    var ids = (input.getAttribute('aria-describedby') || '').split(/\s+/).filter(function (t) {
+      return t && t !== id;
+    });
+    if (present) {
+      ids.push(id);
+    }
+    if (ids.length) {
+      input.setAttribute('aria-describedby', ids.join(' '));
+    } else {
+      input.removeAttribute('aria-describedby');
+    }
   }
 
   document.addEventListener('change', function (event) {

@@ -29,8 +29,10 @@ RUN pip install --upgrade pip
 # - git: lets docker-entrypoint.sh capture the deployed commit SHA into
 #        build-info.json for the /version/ endpoint (#1366)
 # - ffmpeg: converts uploaded banner videos to a web-ready MP4 of at most
-#           10 MB (#1468). The package also provides ffprobe. It adds about
-#           330 MB to the image.
+#           10 MB (#1468). The package also provides ffprobe. It grows
+#           this layer by about 560 MB (132 MB -> 692 MB): apt counts 361 MB
+#           for ffmpeg's packages, plus the packages it upgrades, which are
+#           stored again in this layer.
 #
 # We clean up the apt cache afterward to reduce the final image size.
 RUN apt-get update \

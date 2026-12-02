@@ -62,6 +62,9 @@ MAX_UPLOAD_BYTES = 250_000_000
 MAX_SERVED_BYTES = 10_000_000
 #: Longest clip accepted.
 MAX_DURATION_SECONDS = 60
+#: Slack on that limit: containers report a little more than the frames span
+#: (a real 60 s clip at 29.97 fps probes as 60.027 s).
+DURATION_TOLERANCE_SECONDS = 0.5
 #: Largest frame side accepted (4K DCI is 4096 wide).
 MAX_FRAME_SIDE = 4096
 #: The encode fits the frame inside this box and never enlarges or crops.
@@ -80,6 +83,11 @@ MAXRATE_BUDGET_KBITS = 72_000
 RETRY_FACTOR = 0.75
 #: Wall-clock limit for one ffmpeg run, enforced by coreutils ``timeout``.
 FFMPEG_TIMEOUT_SECONDS = 300
+#: If ffmpeg ignores SIGTERM at the limit, ``timeout -k`` SIGKILLs it this
+#: much later, so it can't outlive its parent.
+FFMPEG_KILL_AFTER_SECONDS = 10
+#: Lines of ffmpeg's stderr kept in the log when a run fails.
+STDERR_TAIL_LINES = 5
 #: Limit for one ffprobe run (it takes about 0.1 s, even on 184 MB).
 PROBE_TIMEOUT_SECONDS = 30
 #: A job started longer ago than this is shown as interrupted. Jobs queue on a
@@ -260,9 +268,9 @@ def check_upload(info):
     """Raise :class:`VideoRejected` if the hero can't use this clip."""
     if info.duration is None:
         raise VideoRejected("Couldn't read how long this clip is.")
-    if info.duration > MAX_DURATION_SECONDS:
+    if info.duration > MAX_DURATION_SECONDS + DURATION_TOLERANCE_SECONDS:
         raise VideoRejected(
-            f"This clip is {info.duration:.0f} seconds long; banner videos can be "
+            f"This clip is {info.duration:.1f} seconds long; banner videos can be "
             f"at most {MAX_DURATION_SECONDS} seconds. Trim it and upload it again.")
     if max(info.width, info.height) > MAX_FRAME_SIDE:
         raise VideoRejected(
@@ -326,7 +334,8 @@ def output_frame_rate(r_frame_rate, avg_frame_rate):
 
 
 def _ffmpeg_prefix(src, demuxer):
-    return ["timeout", str(FFMPEG_TIMEOUT_SECONDS), "nice", "-n", "10",
+    return ["timeout", "-k", str(FFMPEG_KILL_AFTER_SECONDS), str(FFMPEG_TIMEOUT_SECONDS),
+            "nice", "-n", "10",
             "ffmpeg", "-v", "error", "-y", "-protocol_whitelist", "file",
             "-f", demuxer, "-i", src]
 
@@ -335,9 +344,14 @@ _OUTPUT_FLAGS = ["-movflags", "+faststart", "-map_metadata", "-1", "-map_chapter
 
 
 def build_copy_command(src, dst, demuxer):
-    """Stream copy: first video stream only, no audio, no metadata, faststart."""
+    """Stream copy: first video stream only, no audio, no metadata, faststart.
+
+    ``0:V:0`` (capital V) skips attached pictures, the same rule as
+    :func:`parse_probe`; ``0:v:0`` can select cover art stored ahead of the
+    video.
+    """
     return [*_ffmpeg_prefix(src, demuxer),
-            "-map", "0:v:0", "-an", "-sn", "-dn", "-c", "copy",
+            "-map", "0:V:0", "-an", "-sn", "-dn", "-c", "copy",
             *_OUTPUT_FLAGS, dst]
 
 
@@ -354,7 +368,7 @@ def build_encode_command(src, dst, demuxer, info, maxrate_kbps):
                 f"fps={output_frame_rate(info.r_frame_rate, info.avg_frame_rate)}",
                 "format=yuv420p"]
     return [*_ffmpeg_prefix(src, demuxer),
-            "-map", "0:v:0", "-an", "-sn", "-dn",
+            "-map", "0:V:0", "-an", "-sn", "-dn",  # V: not cover art, as above
             "-vf", ",".join(filters),
             "-c:v", "libx264", "-profile:v", "high", "-level", "4.0",
             "-pix_fmt", "yuv420p",
@@ -367,20 +381,45 @@ def build_encode_command(src, dst, demuxer, info, maxrate_kbps):
 # --- Running ---------------------------------------------------------------
 
 
+def _stderr_tail(cmd, stderr):
+    """The last lines of ffmpeg's stderr, with the file paths in ``cmd``
+    replaced, so the log says what went wrong without naming files."""
+    text = (stderr or b"").decode("utf-8", "replace")
+    for arg in cmd:
+        if arg.startswith("/") and len(arg) > 1:
+            text = text.replace(arg, "<file>")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return " | ".join(lines[-STDERR_TAIL_LINES:])
+
+
+# Return codes meaning the time limit ended the run: 124 from timeout itself;
+# 137 (128 + SIGKILL) or -9 when -k had to SIGKILL.
+_TIMED_OUT = {124, 137, -9}
+
+
 def run_ffmpeg(cmd):
-    """Run one ffmpeg argv (no shell). Raises :class:`ConversionError`."""
+    """Run one ffmpeg argv (no shell). Raises :class:`ConversionError`.
+
+    On failure the tail of ffmpeg's stderr goes to the log, paths removed; the
+    error itself, which the admin shows, stays short.
+    """
+    timed_out = f"ffmpeg timed out after {FFMPEG_TIMEOUT_SECONDS} s"
     try:
         completed = subprocess.run(
             cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE, timeout=FFMPEG_TIMEOUT_SECONDS + 30)
+            stderr=subprocess.PIPE,
+            timeout=FFMPEG_TIMEOUT_SECONDS + FFMPEG_KILL_AFTER_SECONDS + 30)
     except subprocess.TimeoutExpired:
-        raise ConversionError(f"ffmpeg timed out after {FFMPEG_TIMEOUT_SECONDS} s")
+        raise ConversionError(timed_out)
     except OSError as exc:
         raise ConversionError(f"ffmpeg could not be started ({exc.strerror})")
-    if completed.returncode == 124:  # coreutils timeout killed it
-        raise ConversionError(f"ffmpeg timed out after {FFMPEG_TIMEOUT_SECONDS} s")
-    if completed.returncode != 0:
-        raise ConversionError(f"ffmpeg exited with status {completed.returncode}")
+    if completed.returncode == 0:
+        return
+    _logger.warning("ffmpeg failed with status %d: %s", completed.returncode,
+                    _stderr_tail(cmd, completed.stderr))
+    if completed.returncode in _TIMED_OUT:
+        raise ConversionError(timed_out)
+    raise ConversionError(f"ffmpeg exited with status {completed.returncode}")
 
 
 def _encode(src, dst, demuxer, info):

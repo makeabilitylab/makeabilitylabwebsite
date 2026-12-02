@@ -336,11 +336,56 @@ class BannerVideoUploadTests(_MediaRootMixin, DatabaseTestCase):
 
     def test_without_ffmpeg_help_text_says_so(self):
         self.patch_tools(available=False)
-        self.assertIn("cannot convert videos right now",
-                      str(self.form().fields["video"].help_text))
+        field = self.form().fields["video"]
+        self.assertIn("cannot convert videos right now", str(field.help_text))
+        # It replaces the normal text rather than contradicting it.
+        self.assertNotIn("250 MB", str(field.help_text))
+        self.assertNotIn("converts it", str(field.help_text))
+        # The browser check uses the limit that applies now.
+        self.assertEqual(field.widget.attrs["data-max-upload-bytes"],
+                         str(self.vu.MAX_SERVED_BYTES))
         self.patch_tools(available=True)
-        self.assertNotIn("cannot convert videos right now",
-                         str(self.form().fields["video"].help_text))
+        field = self.form().fields["video"]
+        self.assertNotIn("cannot convert videos right now", str(field.help_text))
+        self.assertEqual(field.widget.attrs["data-max-upload-bytes"],
+                         str(self.vu.MAX_UPLOAD_BYTES))
+
+    def test_without_ffmpeg_direct_upload_drops_the_stale_original(self):
+        # Upload A with ffmpeg (kept as the original), then B without. B is
+        # served as is, so A's original, job and error must go: otherwise
+        # "Convert again" would replace B with a conversion of A (#1477 review).
+        self.patch_tools()
+        banner, _ = self.save_upload()
+        banner = Banner.objects.get(pk=banner.pk)
+        first_original = banner.video_original.name
+        Banner.objects.filter(pk=banner.pk).update(video_conversion_error="old failure")
+        banner.refresh_from_db()
+
+        self.patch_tools(available=False)
+        banner, _ = self.save_upload(_upload("b.mp4"), instance=banner)
+        banner.refresh_from_db()
+        self.assertTrue(banner.video.name.startswith("banner/videos/b"))
+        self.assertFalse(banner.video_original)
+        self.assertIsNone(banner.video_conversion_started)
+        self.assertEqual(banner.video_conversion_error, "")
+        self.assertFalse(default_storage.exists(first_original))
+
+    def test_disallowed_extension_with_video_header_is_refused(self):
+        # validate_video_upload is the only check on the convert path:
+        # video_original has no validators and keeps the upload's extension.
+        self.patch_tools()
+        for name in ("clip.html", "clip.svg", "clip.avi"):
+            with self.subTest(name):
+                form = self.form(files={"video": _upload(name)})
+                self.assertFalse(form.is_valid())
+                self.assertIn("video", form.errors)
+        self.probe_mock.assert_not_called()
+
+    def test_size_messages_use_one_decimal(self):
+        self.patch_tools()
+        form = self.form(files={"video": _upload(size=250_400_000)})
+        self.assertFalse(form.is_valid())
+        self.assertIn("250.4 MB", " ".join(form.errors["video"]))
 
     def test_inline_form_is_banner_admin_form(self):
         from website.admin.project_admin import BannerInline
@@ -435,12 +480,16 @@ class BannerVideoUploadTests(_MediaRootMixin, DatabaseTestCase):
         pending = self.make_pending(
             Banner.objects.create(title="PendingOnlyBanner", landing_page=True,
                                   project=project))
+        # The landing view queries favourites and the rest separately.
+        self.make_pending(Banner.objects.create(title="PendingFavouriteBanner",
+                                                landing_page=True, favorite=True))
         Banner.objects.create(title="TitleOnlyBanner", landing_page=True, project=project)
         urls = (reverse("website:index"),
                 reverse("website:project", args=[project.short_name]))
         for url in urls:
             html = self.client.get(url).content.decode()
             self.assertNotIn("PendingOnlyBanner", html, url)
+            self.assertNotIn("PendingFavouriteBanner", html, url)
             self.assertIn("TitleOnlyBanner", html, url)  # existing behaviour kept
         Banner.objects.filter(pk=pending.pk).update(video="banner/videos/done.mp4")
         for url in urls:
@@ -458,6 +507,183 @@ class BannerVideoUploadTests(_MediaRootMixin, DatabaseTestCase):
         self.assertNotIn("Secret", text)
         self.assertNotIn("originals/", text)
         self.assertNotIn(banner.video.name, text)
+
+
+class BannerVideoJobRunnerTests(_MediaRootMixin, DatabaseTestCase):
+    """The job runner's plumbing and the "Convert again" action's edges."""
+
+    def admin(self):
+        from website.admin.admin_site import ml_admin_site
+        from website.admin.banner_admin import BannerAdmin
+        return BannerAdmin(Banner, ml_admin_site)
+
+    def test_thread_closes_its_database_connection(self):
+        with mock.patch.object(self.jobs, "run_job") as run_job, \
+                mock.patch.object(self.jobs.connection, "close") as close:
+            self.jobs._thread_main(1, "x", None)
+        run_job.assert_called_once_with(1, "x", None)
+        close.assert_called_once()
+
+    def test_jobs_take_an_exclusive_lock(self):
+        import fcntl
+        self.patch_tools()
+        with mock.patch.object(self.jobs.fcntl, "flock", wraps=fcntl.flock) as flock:
+            self.save_upload()
+        # Django's file storage locks files too; keep only the job lock's calls.
+        ops = [c.args[1] for c in flock.call_args_list
+               if getattr(c.args[0], "name", None) == self.jobs._lock_path()]
+        self.assertEqual(ops, [fcntl.LOCK_EX, fcntl.LOCK_UN])
+
+    def test_job_superseded_before_it_starts_does_no_work(self):
+        self.patch_tools()
+        banner, callbacks = self.save_upload(execute=False)
+        self.probe_mock.reset_mock()  # the form probed the upload; the job must not
+        Banner.objects.filter(pk=banner.pk).update(
+            video_conversion_started=timezone.now() + datetime.timedelta(seconds=5))
+        callbacks[0]()
+        self.convert_mock.assert_not_called()
+        self.probe_mock.assert_not_called()
+
+    def test_convert_again_needs_ffmpeg(self):
+        self.patch_tools(available=False)
+        banner = self.make_pending()
+        Banner.objects.filter(pk=banner.pk).update(video_conversion_started=None)
+        admin = self.admin()
+        with mock.patch.object(admin, "message_user") as message_user, \
+                self.captureOnCommitCallbacks(execute=True) as callbacks:
+            admin.convert_video_again(RequestFactory().post("/"),
+                                      Banner.objects.filter(pk=banner.pk))
+        self.assertEqual(len(callbacks), 0)
+        self.assertIn("cannot convert", message_user.call_args.args[1])
+        banner.refresh_from_db()
+        self.assertIsNone(banner.video_conversion_started)
+
+    def test_convert_again_requires_change_permission(self):
+        self.assertEqual(tuple(self.admin().convert_video_again.allowed_permissions),
+                         ("change",))
+
+    def test_convert_again_supersedes_a_running_job(self):
+        self.patch_tools()
+        banner = self.make_pending()
+        old_start = banner.video_conversion_started
+        admin = self.admin()
+        with mock.patch.object(admin, "message_user"), \
+                self.captureOnCommitCallbacks(execute=False) as callbacks:
+            admin.convert_video_again(RequestFactory().post("/"),
+                                      Banner.objects.filter(pk=banner.pk))
+        self.assertEqual(len(callbacks), 1)
+        banner.refresh_from_db()
+        self.assertGreater(banner.video_conversion_started, old_start)
+
+    def test_size_backstop_is_wired_and_matches_the_cap(self):
+        from website.utils import upload_validators
+        self.assertEqual(upload_validators.BANNER_VIDEO_MAX_BYTES, self.vu.MAX_SERVED_BYTES)
+        validators = Banner._meta.get_field("video").validators
+        self.assertIn(upload_validators.validate_banner_video_size, validators)
+
+
+def _browser_post_data(html):
+    """What a browser would submit for the admin form in ``html``: every named
+    input, select and textarea with its current value (no files, no buttons,
+    no empty-form templates)."""
+    from html.parser import HTMLParser
+
+    class Scraper(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.data, self.select, self.multiple = {}, None, False
+            self.first, self.chosen, self.textarea = None, False, None
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            name = a.get("name")
+            if tag == "input" and name:
+                kind = a.get("type", "text")
+                if kind in ("checkbox", "radio"):
+                    if "checked" in a:
+                        self.data[name] = a.get("value", "on")
+                elif kind not in ("file", "submit", "button"):
+                    self.data[name] = a.get("value", "")
+            elif tag == "select" and name:
+                self.select, self.multiple = name, "multiple" in a
+                self.first, self.chosen = None, False
+            elif tag == "option" and self.select:
+                if self.first is None:
+                    self.first = a.get("value", "")
+                if "selected" in a:
+                    self.chosen = True
+                    if self.multiple:
+                        self.data.setdefault(self.select, []).append(a.get("value", ""))
+                    else:
+                        self.data[self.select] = a.get("value", "")
+            elif tag == "textarea" and name:
+                self.textarea = name
+                self.data[name] = ""
+
+        def handle_endtag(self, tag):
+            if tag == "select" and self.select:
+                if not self.chosen and not self.multiple:
+                    self.data[self.select] = self.first or ""
+                self.select = None
+            elif tag == "textarea":
+                self.textarea = None
+
+        def handle_data(self, data):
+            if self.textarea:
+                self.data[self.textarea] += data
+
+    scraper = Scraper()
+    scraper.feed(html)
+    return {k: v for k, v in scraper.data.items()
+            if "__prefix__" not in k and k != "csrfmiddlewaretoken"}
+
+
+class BannerVideoAdminViewTests(_MediaRootMixin, DatabaseTestCase):
+    """Uploads through the real admin views. BannerAdmin saves with
+    ``commit=False`` (the job is queued from the wrapped ``save_m2m``), and the
+    project page saves banners through its inline formset; both must queue
+    the conversion and tell the editor (#1477 review, finding 4)."""
+
+    def setUp(self):
+        super().setUp()
+        user = get_user_model().objects.create_superuser("root", "r@example.com", "pw")
+        self.client.force_login(user)
+        self.patch_tools()
+
+    def messages(self, response):
+        from django.contrib.messages import get_messages
+        return [str(m) for m in get_messages(response.wsgi_request)]
+
+    def test_banner_add_view_queues_conversion_and_says_so(self):
+        data = {"title": "Added", "caption": "", "link": "", "alt_text": "",
+                "cropping": "", "landing_page": "on", "project": "", "video": _upload()}
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            response = self.client.post(reverse("admin:website_banner_add"), data)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(len(callbacks), 1)
+        banner = Banner.objects.get(title="Added")
+        self.assertRegex(banner.video.name, r"^banner/videos/[0-9a-f]{32}\.mp4$")
+        self.assertTrue(banner.video_original)
+        self.assertTrue(any("being converted" in m for m in self.messages(response)))
+
+    def test_project_inline_upload_queues_conversion_and_says_so(self):
+        project = self.make_project(name="Inline Project", short_name="inlineproject",
+                                    is_visible=True)
+        url = reverse("admin:website_project_change", args=[project.pk])
+        page = self.client.get(url)
+        self.assertEqual(page.status_code, 200)
+        data = _browser_post_data(page.content.decode())
+        data["banner_set-0-title"] = "Inline banner"
+        data["banner_set-0-video"] = _upload()
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            response = self.client.post(url, data)
+        self.assertEqual(response.status_code, 302,
+                         getattr(response, "context", None) and [
+                             fs.formset.errors for fs in response.context["inline_admin_formsets"]])
+        self.assertEqual(len(callbacks), 1)
+        banner = Banner.objects.get(project=project)
+        self.assertTrue(banner.video.name.endswith(".mp4"))
+        self.assertTrue(any("being converted" in m for m in self.messages(response)))
 
 
 class BannerAdminSaveGuardTests(DatabaseTestCase):
