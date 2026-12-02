@@ -18,6 +18,7 @@ manually + via Pa11y; these tests guard the markup it hooks into.
 """
 
 import re
+import shutil
 import tempfile
 
 from django.test import override_settings
@@ -88,7 +89,6 @@ class CarouselPauseControlTests(DatabaseTestCase):
         self.assertIn("carousel-motion-toggle", html)
 
 
-@override_settings(MEDIA_ROOT=tempfile.mkdtemp())
 class HeroVideoLoadingTests(DatabaseTestCase):
     """Hero markup from #1468: a truthful (or absent) ``type``, only the first
     slide autoplays, and, for a banner with an image (its poster), inactive
@@ -96,6 +96,14 @@ class HeroVideoLoadingTests(DatabaseTestCase):
     ``prefers-reduced-motion: no-preference``, so a visitor who prefers reduced
     motion downloads no video at all. A banner with no image is never gated:
     its first frame is all that can fill the hero."""
+
+    def setUp(self):
+        super().setUp()
+        media_root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, media_root, ignore_errors=True)
+        override = override_settings(MEDIA_ROOT=media_root)
+        override.enable()
+        self.addCleanup(override.disable)
 
     def _videos(self, *names, image=True):
         for i, name in enumerate(names):

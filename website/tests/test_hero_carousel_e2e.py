@@ -265,7 +265,10 @@ class BannerVideoSizeCheckE2ETests(_BrowserMixin, StaticLiveServerTestCase):
             "name": "big.mp4", "mimeType": "video/mp4", "buffer": b"\x00" * 500}])
         error = page.locator("#id_video-size-error")
         self.assertEqual(error.get_attribute("role"), "alert")
-        self.assertIn("at most", error.inner_text())
+        # One decimal, like the server's message: 500 bytes against a
+        # 100-byte ceiling reads "0.0 MB", not "0 MB".
+        self.assertIn("This file is 0.0 MB; a banner video upload can be at most 0.0 MB",
+                      error.inner_text())
         self.assertEqual(page.get_attribute("#id_video", "aria-invalid"), "true")
         page.click("input[name=_save]")
         page.wait_for_timeout(500)

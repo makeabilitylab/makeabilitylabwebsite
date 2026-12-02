@@ -308,6 +308,26 @@ class BannerVideoUploadTests(_MediaRootMixin, DatabaseTestCase):
         self.assertFalse(form.is_valid())
         self.probe_mock.assert_not_called()
 
+    def test_editing_another_field_mid_conversion_keeps_the_job(self):
+        # Only a new upload or "Clear" may drop the kept original and cancel
+        # the running job; a title edit on a banner that already has a video
+        # must not (#1477 review 2).
+        self.patch_tools()
+        banner = self.make_pending(Banner.objects.create(
+            title="Converting", landing_page=True, video="banner/videos/old.mp4"))
+        original, started = banner.video_original.name, banner.video_conversion_started
+        form = self.form(data=_data(title="Renamed mid-conversion"), instance=banner)
+        self.assertTrue(form.is_valid(), form.errors)
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            form.save()
+        self.assertEqual(len(callbacks), 0)
+        banner.refresh_from_db()
+        self.assertEqual(banner.title, "Renamed mid-conversion")
+        self.assertEqual(banner.video_original.name, original)
+        self.assertEqual(banner.video_conversion_started, started)
+        self.assertEqual(banner.video.name, "banner/videos/old.mp4")
+        self.assertTrue(default_storage.exists(original))
+
     def test_unchanged_video_is_not_probed_again(self):
         self.patch_tools()
         banner = Banner.objects.create(title="Has video", video="banner/videos/old.mp4")

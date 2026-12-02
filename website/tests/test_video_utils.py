@@ -338,6 +338,30 @@ class ConvertTests(SimpleTestCase):
         cmd = run.call_args.args[0]
         self.assertEqual(cmd[cmd.index("-c") + 1], "copy")
 
+    def test_python_limit_outlasts_the_timeout_wrapper(self):
+        # If Python's subprocess timeout fired first it would kill `timeout`
+        # and orphan ffmpeg, which is what -k exists to prevent.
+        cmd = video_utils.build_copy_command(self.src, self.dst, "mov")
+        with mock.patch.object(video_utils.subprocess, "run",
+                               return_value=_completed()) as run:
+            video_utils.run_ffmpeg(cmd)
+        self.assertGreater(run.call_args.kwargs["timeout"],
+                           video_utils.FFMPEG_TIMEOUT_SECONDS
+                           + video_utils.FFMPEG_KILL_AFTER_SECONDS)
+
+    def test_failure_log_keeps_only_the_last_lines_and_the_status(self):
+        cmd = video_utils.build_copy_command(self.src, self.dst, "mov")
+        stderr = "".join(f"line {i}\n" for i in range(1, 9)).encode()
+        with mock.patch.object(video_utils.subprocess, "run",
+                               return_value=_completed(returncode=3, stderr=stderr)), \
+                self.assertLogs("website.utils.video_utils", level="WARNING") as logs:
+            with self.assertRaises(ConversionError):
+                video_utils.run_ffmpeg(cmd)
+        text = "\n".join(logs.output)
+        self.assertIn("status 3", text)
+        self.assertIn("line 4 | line 5 | line 6 | line 7 | line 8", text)
+        self.assertNotIn("line 3", text)
+
     def test_failure_logs_stderr_tail_without_paths(self):
         cmd = video_utils.build_copy_command(self.src, self.dst, "mov")
         stderr = (f"{self.src}: Invalid data found when processing input\n"
@@ -361,10 +385,22 @@ class ConvertTests(SimpleTestCase):
                 video_utils.run_ffmpeg(cmd)
         # coreutils `timeout` exits 124 when it stops ffmpeg; with -k it can
         # end as 137 (128 + SIGKILL), or be reported as killed by signal 9.
+        limit = video_utils.FFMPEG_TIMEOUT_SECONDS
         for code in (124, 137, -9):
             with mock.patch.object(video_utils.subprocess, "run",
-                                   return_value=_completed(returncode=code)):
+                                   return_value=_completed(returncode=code)), \
+                    mock.patch.object(video_utils.time, "monotonic",
+                                      side_effect=[0.0, limit + 10.0]):
                 with self.assertRaisesRegex(ConversionError, "timed out"):
+                    video_utils.run_ffmpeg(cmd)
+        # A SIGKILL well before the limit is something else (the OOM killer,
+        # an operator), not the timeout (#1477 review 2).
+        for code in (137, -9):
+            with mock.patch.object(video_utils.subprocess, "run",
+                                   return_value=_completed(returncode=code)), \
+                    mock.patch.object(video_utils.time, "monotonic",
+                                      side_effect=[0.0, 1.5]):
+                with self.assertRaisesRegex(ConversionError, f"status {code}$"):
                     video_utils.run_ffmpeg(cmd)
         with mock.patch.object(video_utils.subprocess, "run",
                                side_effect=subprocess.TimeoutExpired("timeout", 330)):

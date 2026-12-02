@@ -47,6 +47,7 @@ import logging
 import os
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -392,9 +393,11 @@ def _stderr_tail(cmd, stderr):
     return " | ".join(lines[-STDERR_TAIL_LINES:])
 
 
-# Return codes meaning the time limit ended the run: 124 from timeout itself;
-# 137 (128 + SIGKILL) or -9 when -k had to SIGKILL.
-_TIMED_OUT = {124, 137, -9}
+# 124: timeout stopped ffmpeg at the limit. 137 (128 + SIGKILL) or -9: ffmpeg
+# was SIGKILLed, which is the -k kill only if the limit had been reached;
+# otherwise something else killed it (the OOM killer, an operator).
+_TIMED_OUT = 124
+_KILLED = {137, -9}
 
 
 def run_ffmpeg(cmd):
@@ -404,7 +407,11 @@ def run_ffmpeg(cmd):
     error itself, which the admin shows, stays short.
     """
     timed_out = f"ffmpeg timed out after {FFMPEG_TIMEOUT_SECONDS} s"
+    began = time.monotonic()
     try:
+        # Python's own limit stays above timeout's limit plus its -k grace, so
+        # timeout (not Python) ends ffmpeg; Python killing timeout first would
+        # leave ffmpeg running with no parent.
         completed = subprocess.run(
             cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -417,7 +424,9 @@ def run_ffmpeg(cmd):
         return
     _logger.warning("ffmpeg failed with status %d: %s", completed.returncode,
                     _stderr_tail(cmd, completed.stderr))
-    if completed.returncode in _TIMED_OUT:
+    elapsed = time.monotonic() - began
+    if completed.returncode == _TIMED_OUT or (
+            completed.returncode in _KILLED and elapsed >= FFMPEG_TIMEOUT_SECONDS):
         raise ConversionError(timed_out)
     raise ConversionError(f"ffmpeg exited with status {completed.returncode}")
 
