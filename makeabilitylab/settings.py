@@ -14,6 +14,7 @@ A few things:
 
 import importlib.util # for the optional django-axes wiring
 import os
+import re # for _HOSTNAME_RE
 import tempfile # for the log-rotation lock-file dir, see _file_log_handler
 import configparser
 from configparser import ConfigParser
@@ -279,12 +280,22 @@ DEFAULT_AUTO_FIELD = 'django.db.models.AutoField'
 # used to be every site under cs.washington.edu, which let any of them submit
 # forms to our admin on a signed-in editor's behalf.) Off-server the list is
 # empty: a same-origin request needs no entry.
+# One ALLOWED_HOSTS entry that can become a trusted origin: an optional leading
+# dot (Django's "this domain and its subdomains"), dot-separated labels of
+# letters, digits and inner hyphens, and an optional port. Matched against the
+# lowercased entry.
+_HOST_LABEL = r'[a-z0-9](?:[a-z0-9-]*[a-z0-9])?'
+_HOSTNAME_RE = re.compile(rf'\.?{_HOST_LABEL}(?:\.{_HOST_LABEL})*(?::[0-9]{{1,5}})?')
+
+
 def csrf_trusted_origins(allowed_hosts, django_env):
     """Return the ``https://`` origin for each real hostname in ``allowed_hosts``.
 
     Hostnames are lowercased (browsers send a lowercase ``Origin`` and Django
-    compares it case-sensitively). ``'*'`` and a bare ``'.'`` are skipped; a
-    leading-dot entry (Django's "this domain and its subdomains") becomes the
+    compares it case-sensitively). Only hostname-shaped entries are used (see
+    ``_HOSTNAME_RE``): ``'*'``, a bare ``'.'``, typos such as ``'..example.org'``
+    and IPv6 literals are skipped, so they can neither produce a malformed
+    origin nor hide the warning below. A leading-dot entry becomes the
     matching wildcard origin.
 
     On PROD/TEST an empty result prints a WARNING (it does not raise). Admin
@@ -300,7 +311,7 @@ def csrf_trusted_origins(allowed_hosts, django_env):
     origins = []
     for host in allowed_hosts:
         host = host.lower()
-        if host in ('*', '.'):
+        if not _HOSTNAME_RE.fullmatch(host):
             continue
         if host.startswith('.'):
             origins += [f"https://{host[1:]}", f"https://*{host}"]

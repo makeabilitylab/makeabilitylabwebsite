@@ -224,6 +224,21 @@ class CsrfTrustedOriginsTests(SimpleTestCase):
         self.assertEqual(csrf_trusted_origins(['.', 'a.example.edu'], 'TEST'),
                          ['https://a.example.edu'])
 
+    def test_entries_that_are_not_hostnames_are_skipped(self):
+        """A typo must not yield a malformed origin that also hides the warning."""
+        bad = ['..', '.*', '..example.org', 'a..b.org', '-a.org', 'a b.org', '*.example.org',
+               'https://a.example.org', 'a.example.org/', '[::1]']
+        origins, printed = self._printed(['*'] + bad, 'PROD')
+        self.assertEqual(origins, [])
+        self.assertIn('WARNING: CSRF_TRUSTED_ORIGINS is empty', printed)
+
+    def test_hostname_shapes_that_are_kept(self):
+        self.assertEqual(
+            csrf_trusted_origins(['localhost', '127.0.0.1', 'a-b.example.edu:8443', '.x1.org'],
+                                 'TEST'),
+            ['https://localhost', 'https://127.0.0.1', 'https://a-b.example.edu:8443',
+             'https://x1.org', 'https://*.x1.org'])
+
     def _printed(self, hosts, env):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
