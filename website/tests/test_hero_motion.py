@@ -17,6 +17,7 @@ The JS behavior itself (pausing under reduced motion, toggling) is verified
 manually + via Pa11y; these tests guard the markup it hooks into.
 """
 
+import re
 import tempfile
 
 from django.test import override_settings
@@ -85,3 +86,53 @@ class CarouselPauseControlTests(DatabaseTestCase):
         )
         html = self.client.get(reverse("website:index")).content.decode()
         self.assertIn("carousel-motion-toggle", html)
+
+
+class HeroVideoLoadingTests(DatabaseTestCase):
+    """Hero markup from #1468: a truthful (or absent) ``type``, only the first
+    slide autoplays, inactive slides don't preload, and every source is gated
+    on ``prefers-reduced-motion: no-preference`` so a visitor who prefers
+    reduced motion downloads no video at all."""
+
+    def _videos(self, *names):
+        for i, name in enumerate(names):
+            # The landing view shuffles banners, so assertions below are about
+            # position in the page, not about which file lands where.
+            Banner.objects.create(title=f"V{i}", landing_page=True, favorite=True,
+                                  video=f"banner/videos/{name}")
+        html = self.client.get(reverse("website:index")).content.decode()
+        return re.findall(r"<video\b.*?</video>", html, re.S)
+
+    def _source(self, video_html):
+        return re.search(r"<source\b[^>]*>", video_html).group(0)
+
+    def test_source_type_follows_extension(self):
+        for name, mime in (("a.mp4", "video/mp4"), ("b.m4v", "video/mp4"),
+                           ("c.webm", "video/webm"), ("d.MP4", "video/mp4")):
+            with self.subTest(name):
+                Banner.objects.all().delete()
+                (video,) = self._videos(name)
+                self.assertIn(f'type="{mime}"', self._source(video))
+
+    def test_mov_source_has_no_type_attribute(self):
+        # Chromium doesn't claim video/quicktime, so a truthful type would make
+        # it skip a .mov it can actually play. With no type it fetches and decides.
+        (video,) = self._videos("legacy.mov")
+        self.assertNotIn("type=", self._source(video))
+        self.assertIn("legacy.mov", self._source(video))
+
+    def test_only_first_slide_autoplays(self):
+        videos = self._videos("a.mp4", "b.mp4", "c.mp4")
+        self.assertEqual(len(videos), 3)
+        self.assertEqual([("autoplay" in v.split(">")[0]) for v in videos],
+                         [True, False, False])
+
+    def test_inactive_slides_have_preload_none(self):
+        videos = self._videos("a.mp4", "b.mp4")
+        self.assertNotIn('preload="none"', videos[0].split(">")[0])
+        self.assertIn('preload="none"', videos[1].split(">")[0])
+
+    def test_sources_are_gated_on_reduced_motion(self):
+        for video in self._videos("a.mp4", "b.mov"):
+            self.assertIn('media="(prefers-reduced-motion: no-preference)"',
+                          self._source(video))
