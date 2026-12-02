@@ -12,6 +12,8 @@ from django.test import SimpleTestCase
 
 from makeabilitylab.settings import (
     _PUBLIC_DEV_SECRET_KEY,
+    csrf_trusted_origins,
+    resolve_debug,
     parse_allowed_hosts,
     read_server_setting,
     safe_config_get,
@@ -151,3 +153,62 @@ class ConfigErrorsNeverLeakValuesTests(SimpleTestCase):
     def test_escaped_percent_reads_normally(self):
         config = self.raw_config("[Django]\nSECRET_KEY=abc%%def\n")
         self.assertEqual(safe_config_get(config, 'Django', 'SECRET_KEY'), 'abc%def')
+
+
+class ResolveDebugTests(SimpleTestCase):
+    """DEBUG can never be switched on for a deployed site."""
+
+    def test_always_false_on_servers_even_if_config_says_true(self):
+        for env in ('PROD', 'TEST'):
+            with self.subTest(env=env):
+                debug, _ = resolve_debug(make_config(DEBUG='True'), env)
+                self.assertFalse(debug)
+
+    def test_config_wins_off_server(self):
+        self.assertTrue(resolve_debug(make_config(DEBUG='True'), None)[0])
+        self.assertFalse(resolve_debug(make_config(DEBUG='False'), 'DEBUG')[0])
+
+    def test_django_env_debug_turns_it_on_without_config(self):
+        self.assertTrue(resolve_debug(make_config(), 'DEBUG')[0])
+
+    def test_default_is_false(self):
+        self.assertFalse(resolve_debug(make_config(), None)[0])
+
+
+class CsrfTrustedOriginsTests(SimpleTestCase):
+    """Only this site's own hostnames are trusted for cross-origin form posts."""
+
+    def test_one_https_origin_per_hostname_on_servers(self):
+        self.assertEqual(
+            csrf_trusted_origins(['a.example.edu', 'b.example.edu'], 'PROD'),
+            ['https://a.example.edu', 'https://b.example.edu'])
+
+    def test_star_is_never_trusted(self):
+        self.assertEqual(csrf_trusted_origins(['*'], 'TEST'), [])
+
+    def test_leading_dot_covers_the_domain_and_its_subdomains(self):
+        self.assertEqual(
+            csrf_trusted_origins(['.example.org'], 'PROD'),
+            ['https://example.org', 'https://*.example.org'])
+
+    def test_empty_off_server(self):
+        self.assertEqual(csrf_trusted_origins(['localhost'], None), [])
+        self.assertEqual(csrf_trusted_origins(['localhost'], 'DEBUG'), [])
+
+
+class DebugToolbarWiringTests(SimpleTestCase):
+    """The toolbar's app, middleware and URLs appear together or not at all."""
+
+    def test_app_middleware_and_urls_agree_with_the_flag(self):
+        from django.conf import settings
+        from django.urls import NoReverseMatch, reverse
+        enabled = settings.DEBUG_TOOLBAR_ENABLED
+        self.assertEqual('debug_toolbar' in settings.INSTALLED_APPS, enabled)
+        self.assertEqual(
+            'debug_toolbar.middleware.DebugToolbarMiddleware' in settings.MIDDLEWARE, enabled)
+        try:
+            reverse('djdt:render_panel')
+            mounted = True
+        except NoReverseMatch:
+            mounted = False
+        self.assertEqual(mounted, enabled)

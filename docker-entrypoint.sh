@@ -65,11 +65,6 @@ BUILT_AT=$(date --iso-8601=seconds 2>/dev/null || echo "unknown")
 printf '{"git_sha": "%s", "built_at": "%s"}\n' "$GIT_SHA" "$BUILT_AT" > build-info.json
 cat build-info.json
 
-echo "****************** STEP 0/5: docker-entrypoint.sh ************************"
-echo "0. Printing environment variables visible to Django"
-echo "******************************************"
-python manage.py print_environment_vars
-
 # Collect static files
 echo "****************** STEP 1/5: docker-entrypoint.sh ************************"
 echo "1. Collecting static files"

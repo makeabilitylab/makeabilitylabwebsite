@@ -28,7 +28,7 @@ import os
 
 from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.storage import default_storage
 from django.shortcuts import render
 from django.utils import timezone
@@ -48,11 +48,21 @@ def news_image_upload(request):
     """Render the picker form (GET) or save an upload and call the editor back (POST)."""
     # The editor passes CKEditorFuncNum on the initial GET; we round-trip it
     # through the form so the success page can call back the right function.
+    # Staff status alone is not enough: this endpoint writes a file to the public
+    # media tree, so it is limited to accounts that can actually edit News.
+    if not (request.user.has_perm("website.add_news")
+            or request.user.has_perm("website.change_news")):
+        raise PermissionDenied
+
     func_num = (
         request.GET.get("CKEditorFuncNum")
         or request.POST.get("CKEditorFuncNum")
         or ""
     )
+    # The editor always sends a number; anything else is dropped rather than
+    # echoed into the page's script.
+    if not func_num.isdigit():
+        func_num = ""
 
     if request.method == "GET":
         return render(request, _TEMPLATE, {"func_num": func_num})

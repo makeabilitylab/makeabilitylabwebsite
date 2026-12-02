@@ -12,6 +12,7 @@ import shutil
 import tempfile
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Permission
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import override_settings
@@ -83,6 +84,24 @@ class NewsImageUploadViewTests(DatabaseTestCase):
         self.staff = User.objects.create_user(
             username="editor", password="pw", is_staff=True
         )
+        # The picker is limited to accounts that can edit News.
+        self.staff.user_permissions.add(
+            Permission.objects.get(codename="add_news", content_type__app_label="website"))
+        self.staff_without_news = User.objects.create_user(
+            username="contributor", password="pw", is_staff=True
+        )
+
+    def test_staff_without_news_permission_is_refused(self):
+        self.client.force_login(self.staff_without_news)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        resp = self.client.post(self.url, {"CKEditorFuncNum": "1"})
+        self.assertEqual(resp.status_code, 403)
+
+    def test_non_numeric_func_num_is_dropped(self):
+        self.client.force_login(self.staff)
+        resp = self.client.get(self.url, {"CKEditorFuncNum": "1);alert(1"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn("alert(1", resp.content.decode())
 
     def test_requires_staff(self):
         # Anonymous users are redirected to the admin login, not served the form.
