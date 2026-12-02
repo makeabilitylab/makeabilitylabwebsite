@@ -14,15 +14,31 @@ sidebar.
 import html
 import re
 from datetime import date
+from pathlib import Path
 
+from django.conf import settings
+from django.test import SimpleTestCase
 from django.urls import reverse
 
 from website.models import ProjectUmbrella
 from website.tests.base import DatabaseTestCase
 
 
-# Must match KEYWORD_DELIMITER in website/static/website/js/project-listing-filter.js.
+# Must match KEYWORD_DELIMITER in website/static/website/js/project-listing-filter.js
+# (pinned by KeywordDelimiterAgreementTests below).
 KEYWORD_DELIMITER = "|"
+
+FILTER_JS = (Path(settings.BASE_DIR) / "website" / "static" / "website" / "js"
+             / "project-listing-filter.js")
+
+
+class KeywordDelimiterAgreementTests(SimpleTestCase):
+    """The template, these tests and the JS all split topics on one delimiter."""
+
+    def test_js_delimiter_matches(self):
+        match = re.search(r"const KEYWORD_DELIMITER = '([^']*)';", FILTER_JS.read_text())
+        self.assertIsNotNone(match, "KEYWORD_DELIMITER not found in project-listing-filter.js")
+        self.assertEqual(match.group(1), KEYWORD_DELIMITER)
 
 
 class ProjectListingFilterMarkupTests(DatabaseTestCase):
@@ -76,6 +92,13 @@ class ProjectListingFilterMarkupTests(DatabaseTestCase):
         """The data-filter values of the desktop filter buttons."""
         return [html.unescape(v) for v in re.findall(r'data-filter="([^"]*)"', self.content)]
 
+    def _mobile_option_values(self):
+        """The non-empty <option value>s of the mobile filter <select>."""
+        start = self.content.index('id="filter-mobile-select"')
+        end = self.content.index("</select>", start)
+        values = re.findall(r'<option value="([^"]*)"', self.content[start:end])
+        return [html.unescape(v) for v in values if v]
+
     def test_card_lists_each_topic_whole(self):
         self.assertEqual(
             sorted(self._card_keywords(self.both)),
@@ -99,6 +122,17 @@ class ProjectListingFilterMarkupTests(DatabaseTestCase):
             self._card_keywords(self.maker_only)
         )
         self.assertEqual(set(self._filter_values()), card_topics)
+
+    def test_mobile_options_use_same_values_as_buttons(self):
+        """The mobile <select> sends the same exact names the buttons do."""
+        self.assertCountEqual(self._mobile_option_values(), self._filter_values())
+
+    def test_count_name_is_plural_for_many(self):
+        """A topic with two projects reads "2 projects" (plural)."""
+        self.assertInHTML(
+            '<span class="filter-count">2<span class="sr-only"> projects</span></span>',
+            self.content,
+        )
 
 
 class ProjectListingSidebarMarkupTests(DatabaseTestCase):
@@ -124,16 +158,18 @@ class ProjectListingSidebarMarkupTests(DatabaseTestCase):
         self.assertLess(h1, filter_h2)
 
     def test_count_is_in_button_name(self):
-        """The count reads as "1 projects" inside the button, not via aria-describedby."""
+        """The count reads as "1 project" inside the button, not via aria-describedby."""
         self.assertInHTML(
-            '<span class="filter-count">1<span class="sr-only"> projects</span></span>',
+            '<span class="filter-count">1<span class="sr-only"> project</span></span>',
             self.content,
         )
         self.assertNotIn("filter-count-1", self.content)
 
     def test_clear_button_starts_hidden_with_name(self):
-        self.assertRegex(
+        # assertInHTML ignores attribute order and whitespace, so a djlint
+        # reformat of the template doesn't break this.
+        self.assertInHTML(
+            '<button type="button" id="filter-reset-btn" class="filter-reset-btn" '
+            'aria-label="Clear filter and show all projects" hidden>Clear</button>',
             self.content,
-            r'<button type="button"\s+id="filter-reset-btn"\s+class="filter-reset-btn"\s+'
-            r'aria-label="Clear filter and show all projects"\s+hidden>\s*Clear\s*</button>',
         )

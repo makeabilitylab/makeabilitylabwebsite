@@ -81,7 +81,8 @@
    -----------------------------------------------------------------------------
    Direction A from the #1474 design review: plain right-aligned counts, a
    tinted selected row with a left bar (not colour alone), and "Clear" in the
-   heading row so it can't scroll out of view.
+   heading row beside "Topics". (The heading row is inside the scrolling nav,
+   so when the list overflows the sidebar, "Clear" scrolls away with it.)
 
    Contrast on white (design-tokens.css values):
      label  #212121 16.1:1   count / heading  #595959 7.0:1
@@ -496,7 +497,7 @@
 
 /*
   Mobile-first: the row is a plain block by default so that .project-grid's
-  parent (.col-md-10) has a DEFINITE width and the grid's auto-fill resolves
+  parent (.col-md-9 .col-lg-10) has a DEFINITE width and the grid's auto-fill resolves
   to multiple columns. Only at >=992px — where the desktop filter sidebar
   appears — do we switch to flex to place the sidebar beside the content.
   (A flex parent gives the grid an indefinite width, which collapses auto-fill

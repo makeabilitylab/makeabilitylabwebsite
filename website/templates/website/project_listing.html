@@ -122,13 +122,13 @@ document.addEventListener('DOMContentLoaded', function() {
         <ul class="filter-list" role="list">
           {% for project_umbrella_name, project_list in map_project_umbrella_to_projects.items %}
           <li class="filter-item">
-            {# The count is part of the button's accessible name, e.g. "Accessibility 53 projects". #}
+            {# The count is part of the button's accessible name, e.g. "Accessibility 53 projects" or "AR 1 project". #}
             <button type="button"
                     class="filter-btn"
                     data-filter="{{ project_umbrella_name }}"
                     aria-pressed="false">
               <span class="filter-name">{{ project_umbrella_name }}</span>
-              <span class="filter-count">{{ project_list|length }}<span class="sr-only"> projects</span></span>
+              <span class="filter-count">{{ project_list|length }}<span class="sr-only"> project{{ project_list|length|pluralize }}</span></span>
             </button>
           </li>
           {% endfor %}
