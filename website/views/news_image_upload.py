@@ -60,8 +60,9 @@ def news_image_upload(request):
         or ""
     )
     # The editor always sends a number; anything else is dropped rather than
-    # echoed into the page's script.
-    if not func_num.isdigit():
+    # echoed into the page's script. isascii() as well, because isdigit() also
+    # accepts digits such as "\u00b2" and Arabic-Indic numerals.
+    if not (func_num.isascii() and func_num.isdigit()):
         func_num = ""
 
     if request.method == "GET":

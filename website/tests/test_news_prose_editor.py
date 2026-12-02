@@ -103,6 +103,15 @@ class NewsImageUploadViewTests(DatabaseTestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertNotIn("alert(1", resp.content.decode())
 
+    def test_non_ascii_digit_func_num_is_dropped(self):
+        """str.isdigit() accepts "\u00b2" and Arabic-Indic digits; the editor only sends 0-9."""
+        self.client.force_login(self.staff)
+        for value in ("\u00b2", "\u0663"):
+            with self.subTest(value=value):
+                resp = self.client.get(self.url, {"CKEditorFuncNum": value})
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.context["func_num"], "")
+
     def test_requires_staff(self):
         # Anonymous users are redirected to the admin login, not served the form.
         resp = self.client.get(self.url)
