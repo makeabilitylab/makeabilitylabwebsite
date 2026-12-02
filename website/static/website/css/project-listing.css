@@ -62,6 +62,14 @@
   padding-bottom: var(--space-2);
 }
 
+/* The link icon (base.css: 0.7em, vertical-align: middle) would otherwise
+   inherit the absolute 22px line-height above; a 22px box on a 14px font,
+   middle-aligned, sits ~2px low and grows the line box, so the hairline
+   drops below .filter-head's. line-height: 1 keeps it inside the line. */
+.section-heading .header-anchor {
+  line-height: 1;
+}
+
 /* First section heading doesn't need as much top margin */
 #active-projects-section .section-heading {
   margin-top: var(--space-2);
