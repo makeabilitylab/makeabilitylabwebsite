@@ -27,9 +27,12 @@ its Chromium is missing. Run with:
 """
 
 import os
+import shutil
+import tempfile
 import unittest
 
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
+from django.test import override_settings
 
 try:
     from playwright.sync_api import sync_playwright
@@ -44,9 +47,20 @@ os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "1")
 SETTLE_MS = 1500
 
 
-@unittest.skipIf(sync_playwright is None,
-                 f"Playwright not installed ({_PLAYWRIGHT_IMPORT_ERROR})")
-class HeroCarouselVideoLoadingE2ETests(StaticLiveServerTestCase):
+def _png_upload(name="poster.png"):
+    """A small real PNG, so the banner has an image (and its video a poster)."""
+    from io import BytesIO
+
+    from django.core.files.uploadedfile import SimpleUploadedFile
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new("RGB", (160, 50), (90, 9, 121)).save(buffer, format="PNG")
+    return SimpleUploadedFile(name, buffer.getvalue(), content_type="image/png")
+
+
+class _BrowserMixin:
+    """One Chromium per class; a temp MEDIA_ROOT per test."""
 
     @classmethod
     def setUpClass(cls):
@@ -66,13 +80,30 @@ class HeroCarouselVideoLoadingE2ETests(StaticLiveServerTestCase):
         finally:
             super().tearDownClass()
 
+    def setUp(self):
+        super().setUp()
+        media_root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, media_root, ignore_errors=True)
+        override = override_settings(MEDIA_ROOT=media_root)
+        override.enable()
+        self.addCleanup(override.disable)
+
+
+@unittest.skipIf(sync_playwright is None,
+                 f"Playwright not installed ({_PLAYWRIGHT_IMPORT_ERROR})")
+class HeroCarouselVideoLoadingE2ETests(_BrowserMixin, StaticLiveServerTestCase):
+    """Banners with an image: the image is the poster, so their videos are
+    gated on reduced motion and the inactive ones don't preload."""
+
     # ---- fixtures -----------------------------------------------------------
 
     def setUp(self):
+        super().setUp()
         from website.models import Banner
         for i in range(3):
             Banner.objects.create(title=f"Slide {i}", landing_page=True, favorite=True,
-                                  video=f"banner/videos/slide{i}.mp4")
+                                  video=f"banner/videos/slide{i}.mp4",
+                                  image=_png_upload(f"poster{i}.png"))
 
     def _open(self, reduced_motion="no-preference"):
         """Open the landing page; return (page, list of requested video names)."""
@@ -147,3 +178,110 @@ class HeroCarouselVideoLoadingE2ETests(StaticLiveServerTestCase):
         self._wait_for_request(page, requested, names[0])
         page.click("#main-carousel .carousel-indicators li:nth-child(2)")
         self._wait_for_request(page, requested, names[1])
+
+
+# A one-second 320x160 H.264 clip, small enough to keep in the repo, so the
+# browser has real frames to paint (the CI e2e job has no ffmpeg to make one).
+FIXTURE_MP4 = os.path.join(os.path.dirname(__file__), "fixtures", "hero_frame.mp4")
+
+
+@unittest.skipIf(sync_playwright is None,
+                 f"Playwright not installed ({_PLAYWRIGHT_IMPORT_ERROR})")
+class HeroVideoWithoutImageE2ETests(_BrowserMixin, StaticLiveServerTestCase):
+    """A video banner with no image has no poster, so it is never gated: its
+    first frame is the only thing that can fill the hero. Gating it would leave
+    a black hero for reduced-motion visitors and for anyone who pauses (#1477
+    review, finding 1)."""
+
+    def setUp(self):
+        super().setUp()
+        from website.models import Banner
+        for i in range(2):
+            Banner.objects.create(title=f"Bare {i}", landing_page=True, favorite=True,
+                                  video=f"banner/videos/bare{i}.mp4")
+        with open(FIXTURE_MP4, "rb") as handle:
+            self.clip = handle.read()
+
+    def _open(self, reduced_motion):
+        context = self._browser.new_context(
+            viewport={"width": 1280, "height": 800}, reduced_motion=reduced_motion)
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.route("**/media/banner/videos/**",
+                   lambda route: route.fulfill(status=200, body=self.clip,
+                                               content_type="video/mp4"))
+        page.goto(f"{self.live_server_url}/")
+        page.wait_for_selector("#main-carousel .item.active video")
+        return page
+
+    def _wait_for_frame(self, page, slide_index):
+        """Wait until that slide's video has a frame to paint (readyState >= 2)."""
+        page.wait_for_function(
+            "i => { const v = document.querySelectorAll("
+            "'#main-carousel .carousel-inner > .item video')[i];"
+            " return v && v.readyState >= 2; }", arg=slide_index, timeout=5000)
+
+    def test_first_frame_is_painted_under_reduced_motion(self):
+        page = self._open("reduce")
+        self._wait_for_frame(page, 0)
+        video = page.locator("#main-carousel .item.active video")
+        self.assertTrue(video.evaluate("v => v.paused"), "reduced motion must not play")
+
+    def test_next_slide_has_a_frame_after_pause(self):
+        page = self._open("no-preference")
+        page.locator("#main-carousel .carousel-motion-toggle").click()  # Pause
+        page.click("#main-carousel .carousel-indicators li:nth-child(2)")
+        self._wait_for_frame(page, 1)
+
+
+@unittest.skipIf(sync_playwright is None,
+                 f"Playwright not installed ({_PLAYWRIGHT_IMPORT_ERROR})")
+class BannerVideoSizeCheckE2ETests(_BrowserMixin, StaticLiveServerTestCase):
+    """banner_video_size_check.js on the banner admin form."""
+
+    def setUp(self):
+        super().setUp()
+        from django.contrib.auth import get_user_model
+        get_user_model().objects.create_superuser("root", "r@example.com", "pw-e2e")
+
+    def _add_page(self):
+        context = self._browser.new_context(viewport={"width": 1280, "height": 900})
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.goto(f"{self.live_server_url}/admin/login/")
+        page.fill("#id_username", "root")
+        page.fill("#id_password", "pw-e2e")
+        page.click("input[type=submit]")
+        page.goto(f"{self.live_server_url}/admin/website/banner/add/")
+        # Shrink the ceiling so a small file stands in for an oversized one.
+        page.eval_on_selector("#id_video", "el => el.setAttribute('data-max-upload-bytes', '100')")
+        return page
+
+    def test_oversized_file_blocks_submit_and_is_announced(self):
+        page = self._add_page()
+        posts = []
+        page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+        page.set_input_files("#id_video", files=[{
+            "name": "big.mp4", "mimeType": "video/mp4", "buffer": b"\x00" * 500}])
+        error = page.locator("#id_video-size-error")
+        self.assertEqual(error.get_attribute("role"), "alert")
+        self.assertIn("at most", error.inner_text())
+        self.assertEqual(page.get_attribute("#id_video", "aria-invalid"), "true")
+        page.click("input[name=_save]")
+        page.wait_for_timeout(500)
+        self.assertEqual(posts, [], "the form must not be submitted")
+        self.assertEqual(page.evaluate("document.activeElement.id"), "id_video")
+
+    def test_valid_file_restores_aria_describedby(self):
+        page = self._add_page()
+        original = page.get_attribute("#id_video", "aria-describedby") or ""
+        page.set_input_files("#id_video", files=[{
+            "name": "big.mp4", "mimeType": "video/mp4", "buffer": b"\x00" * 500}])
+        described = page.get_attribute("#id_video", "aria-describedby").split()
+        self.assertIn("id_video-size-error", described)
+        for token in original.split():
+            self.assertIn(token, described)  # the help text stays linked
+        page.set_input_files("#id_video", files=[{
+            "name": "ok.mp4", "mimeType": "video/mp4", "buffer": b"\x00" * 50}])
+        self.assertEqual(page.get_attribute("#id_video", "aria-describedby") or "", original)
+        self.assertIsNone(page.get_attribute("#id_video", "aria-invalid"))

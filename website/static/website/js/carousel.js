@@ -16,11 +16,14 @@
  *   - Honors prefers-reduced-motion: no autoplay, no looping hero video, and
  *     (via CSS) no crossfade. The first slide's video keeps its `autoplay`
  *     attribute so the no-JS baseline still plays it; this script pauses it
- *     when reduced motion is set. See issue #1294. Each video <source> is
- *     gated with a `media` query, so under reduced motion no video is even
- *     downloaded until the visitor presses Play (#1468).
- *   - Only the active slide's video loads: the others have preload="none"
- *     and start downloading when play() is called as they become active.
+ *     when reduced motion is set. See issue #1294. For a banner with an image
+ *     (its poster), each video <source> is gated with a `media` query, so
+ *     under reduced motion no video is even downloaded until the visitor
+ *     presses Play (#1468). A banner with no image is not gated: its paused
+ *     first frame is all that can fill the hero.
+ *   - For banners with an image, only the active slide's video loads: the
+ *     others have preload="none" and start downloading when play() is called
+ *     as they become active.
  *   - WCAG 2.2.2 (Pause, Stop, Hide): a visible `.carousel-motion-toggle`
  *     button (if present) pauses/plays BOTH the auto-advance and the hero video
  *     for all users — a discoverable mechanism, not just hover/focus.

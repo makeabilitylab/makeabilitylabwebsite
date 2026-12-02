@@ -88,23 +88,30 @@ class CarouselPauseControlTests(DatabaseTestCase):
         self.assertIn("carousel-motion-toggle", html)
 
 
+@override_settings(MEDIA_ROOT=tempfile.mkdtemp())
 class HeroVideoLoadingTests(DatabaseTestCase):
     """Hero markup from #1468: a truthful (or absent) ``type``, only the first
-    slide autoplays, inactive slides don't preload, and every source is gated
-    on ``prefers-reduced-motion: no-preference`` so a visitor who prefers
-    reduced motion downloads no video at all."""
+    slide autoplays, and, for a banner with an image (its poster), inactive
+    slides don't preload and every source is gated on
+    ``prefers-reduced-motion: no-preference``, so a visitor who prefers reduced
+    motion downloads no video at all. A banner with no image is never gated:
+    its first frame is all that can fill the hero."""
 
-    def _videos(self, *names):
+    def _videos(self, *names, image=True):
         for i, name in enumerate(names):
-            # The landing view shuffles banners, so assertions below are about
-            # position in the page, not about which file lands where.
             Banner.objects.create(title=f"V{i}", landing_page=True, favorite=True,
-                                  video=f"banner/videos/{name}")
+                                  video=f"banner/videos/{name}",
+                                  image=_make_png_upload(f"p{i}.png") if image else None)
+        # The landing view shuffles banners, so assertions below are about
+        # position in the page, not about which file lands where.
         html = self.client.get(reverse("website:index")).content.decode()
         return re.findall(r"<video\b.*?</video>", html, re.S)
 
     def _source(self, video_html):
         return re.search(r"<source\b[^>]*>", video_html).group(0)
+
+    def _tag(self, video_html):
+        return video_html.split(">")[0]
 
     def test_source_type_follows_extension(self):
         for name, mime in (("a.mp4", "video/mp4"), ("b.m4v", "video/mp4"),
@@ -122,17 +129,28 @@ class HeroVideoLoadingTests(DatabaseTestCase):
         self.assertIn("legacy.mov", self._source(video))
 
     def test_only_first_slide_autoplays(self):
-        videos = self._videos("a.mp4", "b.mp4", "c.mp4")
-        self.assertEqual(len(videos), 3)
-        self.assertEqual([("autoplay" in v.split(">")[0]) for v in videos],
-                         [True, False, False])
+        for image in (True, False):
+            with self.subTest(image=image):
+                Banner.objects.all().delete()
+                videos = self._videos("a.mp4", "b.mp4", "c.mp4", image=image)
+                self.assertEqual(len(videos), 3)
+                self.assertEqual([("autoplay" in self._tag(v)) for v in videos],
+                                 [True, False, False])
 
     def test_inactive_slides_have_preload_none(self):
         videos = self._videos("a.mp4", "b.mp4")
-        self.assertNotIn('preload="none"', videos[0].split(">")[0])
-        self.assertIn('preload="none"', videos[1].split(">")[0])
+        self.assertNotIn('preload="none"', self._tag(videos[0]))
+        self.assertIn('preload="none"', self._tag(videos[1]))
 
     def test_sources_are_gated_on_reduced_motion(self):
         for video in self._videos("a.mp4", "b.mov"):
             self.assertIn('media="(prefers-reduced-motion: no-preference)"',
                           self._source(video))
+
+    def test_banner_without_image_is_not_gated_and_preloads(self):
+        # No poster: the paused first frame is the only thing that can fill the
+        # hero, so the browser must be allowed to fetch it.
+        videos = self._videos("a.mp4", "b.mp4", image=False)
+        for video in videos:
+            self.assertNotIn("media=", self._source(video))
+            self.assertNotIn('preload="none"', self._tag(video))
