@@ -121,6 +121,9 @@ class BannerVideoStatusColumnTests(_MediaRootMixin, DatabaseTestCase):
         self.assertIn(pending.video_original.url, cell)
 
     def test_upload_widget_carries_size_limit_for_the_browser_check(self):
+        # With ffmpeg; without it the limit is 10 MB (see
+        # test_without_ffmpeg_help_text_says_so).
+        self.patch_tools(available=True)
         form = self.BannerAdminForm()
         attrs = form.fields["video"].widget.attrs
         self.assertEqual(attrs["data-max-upload-bytes"], str(self.vu.MAX_UPLOAD_BYTES))
