@@ -14,9 +14,13 @@
  *
  * Accessibility:
  *   - Honors prefers-reduced-motion: no autoplay, no looping hero video, and
- *     (via CSS) no crossfade. The video keeps its `autoplay` attribute so the
- *     no-JS baseline still plays it; this script pauses it when reduced motion
- *     is set. See issue #1294.
+ *     (via CSS) no crossfade. The first slide's video keeps its `autoplay`
+ *     attribute so the no-JS baseline still plays it; this script pauses it
+ *     when reduced motion is set. See issue #1294. Each video <source> is
+ *     gated with a `media` query, so under reduced motion no video is even
+ *     downloaded until the visitor presses Play (#1468).
+ *   - Only the active slide's video loads: the others have preload="none"
+ *     and start downloading when play() is called as they become active.
  *   - WCAG 2.2.2 (Pause, Stop, Hide): a visible `.carousel-motion-toggle`
  *     button (if present) pauses/plays BOTH the auto-advance and the hero video
  *     for all users — a discoverable mechanism, not just hover/focus.
@@ -72,11 +76,33 @@
       return slide ? slide.querySelector('video') : null;
     }
 
+    /**
+     * Lifts the reduced-motion gate from a video's sources (#1468). Each
+     * <source> carries media="(prefers-reduced-motion: no-preference)", so a
+     * visitor who prefers reduced motion downloads nothing. Once motion is
+     * allowed (they pressed Play), every video about to play is ungated; if
+     * the browser had selected no source, load() runs source selection again.
+     */
+    function ungateSources(video) {
+      var gated = video.querySelectorAll('source[media]');
+      if (gated.length === 0) {
+        return;
+      }
+      Array.prototype.forEach.call(gated, function (source) {
+        source.removeAttribute('media');
+      });
+      if (!video.currentSrc) {
+        video.load();
+      }
+    }
+
     function setVideoPlayback(video, shouldPlay) {
       if (!video) {
         return;
       }
       if (shouldPlay) {
+        // Here, not in toggleMotion: every slide shown after Play needs it.
+        ungateSources(video);
         var playback = video.play();
         if (playback && playback.catch) {
           playback.catch(function () { /* autoplay blocked — ignore */ });

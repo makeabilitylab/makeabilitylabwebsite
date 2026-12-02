@@ -39,17 +39,21 @@ jobs:
       DATABASE_HOST: localhost
       DATABASE_PORT: 5432
       DJANGO_ENV: DEBUG
+      # RealFfmpegTests (test_video_utils.py) skips when ffmpeg is missing, so a
+      # laptop without it stays green; here a missing ffmpeg is a failure.
+      REQUIRE_FFMPEG: "1"
 
     steps:
       - uses: actions/checkout@v4
 
       # Mirror the Dockerfile's system deps: ImageMagick + Ghostscript power the
       # PDF→thumbnail path that Artifact.save() runs (exercised by the Talk
-      # fixtures); libpq-dev is needed to build psycopg2 from source.
+      # fixtures); libpq-dev is needed to build psycopg2 from source; ffmpeg
+      # (with ffprobe) runs RealFfmpegTests, the banner video commands (#1468).
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends imagemagick ghostscript libpq-dev
+          sudo apt-get install -y --no-install-recommends imagemagick ghostscript libpq-dev ffmpeg
           sudo cp imagemagick-policy.xml /etc/ImageMagick-6/policy.xml
 
       - name: Set up Python
@@ -170,7 +174,7 @@ jobs:
         run: python -m playwright install --with-deps chromium
 
       - name: Run end-to-end tests
-        run: python manage.py test website.tests.test_member_e2e --settings=makeabilitylab.settings_test --verbosity=2
+        run: python manage.py test website.tests.test_member_e2e website.tests.test_hero_carousel_e2e --settings=makeabilitylab.settings_test --verbosity=2
 
   # Accessibility sweep (Pa11y + Axe, WCAG 2.0 AA). CONTRIBUTING requires Pa11y
   # on UI changes but nothing enforced it (#1278 item 6). This wires it in.

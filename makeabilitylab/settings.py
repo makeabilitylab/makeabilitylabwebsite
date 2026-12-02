@@ -228,10 +228,14 @@ if DJANGO_ENV in ('PROD', 'TEST'):
     CSRF_COOKIE_SECURE = True
 
 # Makeability Lab Global Variables, including Makeability Lab version
-ML_WEBSITE_VERSION = "2.35.5" # Keep this updated with each release and also change the short description below
-ML_WEBSITE_VERSION_DESCRIPTION = "Each of the three login-throttle pages under Administration (Access attempts, logs, failures) now explains what it records and how to unlock an account."
+ML_WEBSITE_VERSION = "2.36.0" # Keep this updated with each release and also change the short description below
+ML_WEBSITE_VERSION_DESCRIPTION = "Banner videos of any size up to 250 MB and 60 seconds are converted on the server to a web-ready MP4 of 10 MB or less, and the hero carousel loads only the video it is showing (none for visitors who prefer reduced motion)."
 DATE_MAKEABILITYLAB_FORMED = datetime.date(2012, 1, 1)  # Date Makeability Lab was formed
 MAX_BANNERS = 7 # Maximum number of banners on a page
+
+# Banner video conversion (#1468) runs in a daemon thread after the admin save
+# commits. settings_test.py turns this on so tests run the job inline.
+BANNER_VIDEO_CONVERT_INLINE = False
 
 # With the upgrade to Django 3.2, we now need to specify the default auto field for primary keys
 # See: 

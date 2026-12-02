@@ -29,7 +29,9 @@ Example::
       "server": "gunicorn/23.0.0",
       "log_to_file": true,
       "log_file": "/code/media/debug.log",
-      "log_rotation": "ConcurrentRotatingFileHandler"
+      "log_rotation": "ConcurrentRotatingFileHandler",
+      ...
+      "ffmpeg": true
     }
 
 The ``server`` field is the WSGI server's self-reported ``SERVER_SOFTWARE``
@@ -63,6 +65,7 @@ import os
 from django.conf import settings
 from django.http import JsonResponse
 
+from website.utils import video_utils
 from website.utils.backup_status import get_backup_status
 
 # Module logger (configured in settings.LOGGING).
@@ -137,6 +140,10 @@ def version(request, format=None):
         ),
         "backup_age_hours": backup["age_hours"],
         "backup_count": backup["backup_count"],
+        # Can this server convert banner videos (#1468)? False means ffmpeg is
+        # missing (the checkout is ahead of the image), so banner video
+        # uploads over 10 MB are refused until the image is rebuilt.
+        "ffmpeg": video_utils.ffmpeg_available(),
     }
     response = JsonResponse(payload)
     response["Cache-Control"] = "no-store"

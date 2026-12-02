@@ -28,6 +28,9 @@ RUN pip install --upgrade pip
 # - sqlite3: Useful for debugging, though we use PostgreSQL in production
 # - git: lets docker-entrypoint.sh capture the deployed commit SHA into
 #        build-info.json for the /version/ endpoint (#1366)
+# - ffmpeg: converts uploaded banner videos to a web-ready MP4 of at most
+#           10 MB (#1468). The package also provides ffprobe. It adds about
+#           330 MB to the image.
 #
 # We clean up the apt cache afterward to reduce the final image size.
 RUN apt-get update \
@@ -36,6 +39,7 @@ RUN apt-get update \
         ghostscript \
         sqlite3 \
         git \
+        ffmpeg \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

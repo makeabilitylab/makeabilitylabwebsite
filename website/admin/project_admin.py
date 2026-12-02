@@ -14,6 +14,9 @@ from django.db.models import F, Q, Count, OuterRef, Subquery, IntegerField, Valu
 from django.db.models.functions import Greatest, Coalesce
 from website.admin.utils import related_count_subquery
 from website.admin.admin_site import ml_admin_site
+from website.admin.banner_admin import (
+    BannerAdminForm, conversion_queued_message, video_conversion_status_html,
+)
 
 
 def _contributor_count_subquery():
@@ -52,9 +55,18 @@ class ProjectRoleInline(admin.TabularInline):
         return qs.order_by(F('end_date').desc(nulls_first=True))
 
 class BannerInline(ImageCroppingMixin, admin.StackedInline):
-    """This allows us to edit Banner from the Project page"""
+    """This allows us to edit Banner from the Project page.
+
+    Uses the same form as BannerAdmin, so a video uploaded here is kept as the
+    original and converted in the background too (#1468)."""
     model = Banner
+    form = BannerAdminForm
+    readonly_fields = ('video_conversion_status',)
     extra = 1  # Number of extra "empty" forms to show at the bottom
+
+    @admin.display(description='Video status')
+    def video_conversion_status(self, obj):
+        return video_conversion_status_html(obj)
 
 class PhotoInline(ImageCroppingMixin, admin.StackedInline):
     """This allows us to add Photos from the Project page"""
@@ -227,6 +239,14 @@ class ProjectAdmin(ImageCroppingMixin, admin.ModelAdmin):
         return 'No Thumbnail'
     
     get_display_thumbnail.short_description = 'Thumbnail'
+
+    def save_formset(self, request, form, formset, change):
+        super().save_formset(request, form, formset, change)
+        # A banner video uploaded through the inline is converted in the
+        # background (#1468); tell the editor, as BannerAdmin does.
+        for inline_form in formset.forms:
+            if getattr(inline_form, 'video_conversion_queued', False):
+                self.message_user(request, conversion_queued_message(inline_form.instance))
 
     def get_search_results(self, request, queryset, search_term):
         """In this code, get_search_results is a method that Django calls to get the list of results 

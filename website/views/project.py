@@ -65,7 +65,7 @@ def project(request, project_name):
     if not project.is_visible and not request.user.is_staff:
         raise Http404("Project is not available")
 
-    all_banners = project.banner_set.all()
+    all_banners = project.banner_set.displayable()  # see Banner.objects.displayable (#1468)
     displayed_banners = ml_utils.choose_banners(all_banners)
 
     publications = (project.publication_set
