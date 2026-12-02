@@ -182,7 +182,13 @@ def resolve_debug(config, django_env):
     as production. Tracebacks from the servers are in ``debug.log``.
 
     Off-server the order is: config.ini ``[Django] DEBUG`` if present, then
-    ``DJANGO_ENV=DEBUG`` (True), then False.
+    ``DJANGO_ENV=DEBUG`` (True), then False. The config value accepts the same
+    spellings as ``ConfigParser.getboolean`` (true/false, yes/no, on/off, 1/0)
+    but is read through ``safe_config_get`` and, if it is not a boolean, raises
+    without quoting it.
+
+    Raises:
+        ImproperlyConfigured: off-server, when ``[Django] DEBUG`` is not a boolean.
 
     Example:
         >>> resolve_debug(ConfigParser(), 'TEST')[0]
@@ -191,7 +197,13 @@ def resolve_debug(config, django_env):
     if django_env in ('PROD', 'TEST'):
         return False, f"DEBUG is always False on the deployed sites (DJANGO_ENV={django_env})"
     if config.has_option('Django', 'DEBUG'):
-        return config.getboolean('Django', 'DEBUG'), f"DEBUG was set by {CONFIG_FILE} file"
+        raw = safe_config_get(config, 'Django', 'DEBUG')
+        if raw.lower() not in ConfigParser.BOOLEAN_STATES:
+            raise ImproperlyConfigured(
+                "config.ini [Django] DEBUG is not a boolean (use True or False); "
+                "the value is deliberately not shown."
+            )
+        return ConfigParser.BOOLEAN_STATES[raw.lower()], f"DEBUG was set by {CONFIG_FILE} file"
     if django_env == 'DEBUG':
         return True, f"DEBUG set by DJANGO_ENV variable, which is DJANGO_ENV={django_env}"
     return False, "Debug set to False as a default (appear not to be on production or using an .ini file)"
@@ -270,23 +282,34 @@ DEFAULT_AUTO_FIELD = 'django.db.models.AutoField'
 def csrf_trusted_origins(allowed_hosts, django_env):
     """Return the ``https://`` origin for each real hostname in ``allowed_hosts``.
 
-    ``'*'`` is skipped; a leading-dot entry (Django's "this domain and its
-    subdomains") becomes the matching wildcard origin.
+    Hostnames are lowercased (browsers send a lowercase ``Origin`` and Django
+    compares it case-sensitively). ``'*'`` and a bare ``'.'`` are skipped; a
+    leading-dot entry (Django's "this domain and its subdomains") becomes the
+    matching wildcard origin.
+
+    On PROD/TEST an empty result prints a WARNING (it does not raise). Admin
+    form posts then still work only while the proxy sends X-Forwarded-Proto,
+    because Django's same-origin check needs the request to look like https.
 
     Example:
-        >>> csrf_trusted_origins(['a.example.edu', '.example.org', '*'], 'PROD')
+        >>> csrf_trusted_origins(['a.example.edu', '.Example.org', '*'], 'PROD')
         ['https://a.example.edu', 'https://example.org', 'https://*.example.org']
     """
     if django_env not in ('PROD', 'TEST'):
         return []
     origins = []
     for host in allowed_hosts:
-        if host == '*':
+        host = host.lower()
+        if host in ('*', '.'):
             continue
         if host.startswith('.'):
             origins += [f"https://{host[1:]}", f"https://*{host}"]
         else:
             origins.append(f"https://{host}")
+    if not origins:
+        print("WARNING: CSRF_TRUSTED_ORIGINS is empty because ALLOWED_HOSTS lists no real "
+              "hostname, so admin form posts rely on the proxy's X-Forwarded-Proto header. "
+              "List this site's hostname in config.ini [Django] ALLOWED_HOSTS.")
     return origins
 
 
@@ -689,12 +712,14 @@ AXES_LOCKOUT_TEMPLATE = 'admin/login_locked_out.html'
 SILENCED_SYSTEM_CHECKS = ['axes.W006']
 
 # django-debug-toolbar (https://django-debug-toolbar.readthedocs.io/) is a local
-# development tool: it is loaded only off-server, and only if it is installed.
-# It is never part of the deployed sites, where its panels would expose SQL,
-# settings and request data. makeabilitylab/urls.py mounts /__debug__/ on the
-# same condition.
+# development tool: it is loaded only when DEBUG is on, off-server, and only if
+# it is installed, so any other combination (including a misspelled DJANGO_ENV)
+# leaves it out. It is never part of the deployed sites, where its panels would
+# expose SQL, settings and request data. makeabilitylab/urls.py mounts
+# /__debug__/ on the same condition.
 DEBUG_TOOLBAR_ENABLED = (
-    DJANGO_ENV not in ('PROD', 'TEST')
+    DEBUG
+    and DJANGO_ENV not in ('PROD', 'TEST')
     and importlib.util.find_spec('debug_toolbar') is not None
 )
 if DEBUG_TOOLBAR_ENABLED:
