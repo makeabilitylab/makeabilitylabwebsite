@@ -25,7 +25,7 @@
 # end. The cut must give a loop of at least 2 s.
 #
 # Size (MB = 1,000,000 bytes): tries CRF 27, 29, 31 and keeps the first under the 2.5 MB target.
-# Over the target at CRF 31: warns and exits 0. Over the 4 MB hard cap: exits 3 (files kept so you
+# Over the target at CRF 31: warns and exits 0. Over the 10 MB hard cap: exits 3 (files kept so you
 # can inspect them; do not upload). Shorten the cut or use a calmer segment.
 #
 # Requires: ffmpeg/ffprobe with libx264, awk. Avoids GNU-only tools; tested on Linux only.
@@ -43,7 +43,7 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then usage; exit 0; fi
 if [ $# -lt 5 ] || [ $# -gt 8 ]; then usage >&2; exit 2; fi
 
 TARGET_BYTES=2500000   # 2.5 MB target
-CAP_BYTES=4000000      # 4 MB hard cap
+CAP_BYTES=10000000     # 10 MB hard cap (the most the site serves; #1468)
 
 outdir=$1 slug=$2 src=$3 in=$4 out=$5 speed=${6:-1.0} y=${7:-0.5} extra=${8:-} still=${STILL_AT:-0}
 # STILL_AT: non-negative seconds, optionally as [H:]M:SS(.mmm); anything else is an error.
@@ -99,7 +99,7 @@ ffmpeg -v error -y -i "$slug-hero.mp4" -vf "select=eq(n\,0),crop=1333:800:133:0,
 bytes=$(size "$slug-hero.mp4")
 printf "%s: crf=%s %sKB %ss\n" "$slug" "$crf" "$((bytes / 1024))" "$(dur "$slug-hero.mp4")"
 if [ "$bytes" -gt $CAP_BYTES ]; then
-  echo "make_hero.sh: ERROR $bytes bytes is over the 4 MB hard cap; do not upload. Shorten the cut or pick a calmer segment." >&2; exit 3
+  echo "make_hero.sh: ERROR $bytes bytes is over the 10 MB hard cap; do not upload. Shorten the cut or pick a calmer segment." >&2; exit 3
 elif [ "$bytes" -gt $TARGET_BYTES ]; then
-  echo "make_hero.sh: WARNING $bytes bytes is over the 2.5 MB target (under the 4 MB cap). Consider a shorter or calmer cut." >&2
+  echo "make_hero.sh: WARNING $bytes bytes is over the 2.5 MB target (under the 10 MB cap). Consider a shorter or calmer cut." >&2
 fi

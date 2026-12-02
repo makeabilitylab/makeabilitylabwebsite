@@ -13,7 +13,7 @@ December 2026 after a batch of new pages; scripts are in `scripts/video/`.
 3. **Every video banner has a poster image** (`Banner.image`) and **alt text** (`Banner.alt_text`).
    The poster is what reduced-motion visitors and slow connections see; alt text is what screen
    readers announce (the video itself is `aria-hidden`).
-4. **Small files.** Hero loops target ≤ 2.5 MB (hard cap 4 MB; `make_hero.sh` warns over the
+4. **Small files.** Hero loops target ≤ 2.5 MB (hard cap 10 MB; `make_hero.sh` warns over the
    target and fails over the cap). Never upload a `.mov` or a full-length video as a banner. Until
    server-side enforcement lands
    ([#1468](https://github.com/makeabilitylab/makeabilitylabwebsite/issues/1468)), the admin form
@@ -91,7 +91,7 @@ Then re-sheet the candidate range at 1 fps to pick exact in/out points.
   the tile's stamp, e.g. `STILL_AT=0:00:04.500`). The loop is rotated to start there, so it stays
   seamless and the poster matches the first frame of playback. Pick a moment before the loop's
   last second: that second is the crossfade, so a still there blends two moments.
-- Over 2.5 MB the script warns; over 4 MB it exits with an error. Shorten the cut or pick a
+- Over 2.5 MB the script warns; over 10 MB it exits with an error. Shorten the cut or pick a
   calmer segment rather than uploading it.
 
 Review every loop in a page that mimics the hero box (500 px tall, `object-fit: cover`, at ~1440 px
