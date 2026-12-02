@@ -41,15 +41,44 @@ _RICH_TEXT_ATTRIBUTES = {
 # Inline-only: a banner title or caption is one line of text with emphasis.
 _INLINE_TAGS = {"b", "strong", "i", "em", "br"}
 
+# Upper bound on cleaning passes (see _clean_to_fixpoint). Fuzzing nh3 0.3.5
+# with mis-nested input never needed more than three.
+_MAX_CLEAN_PASSES = 5
+
+
+def _clean_to_fixpoint(value, **nh3_options):
+    """Run ``nh3.clean`` until the output stops changing (at most _MAX_CLEAN_PASSES).
+
+    One pass is usually enough, but for some mis-nested input the browser-style
+    parser re-nests the cleaned output differently on the next pass: e.g.
+    ``<h4>Title<pre><h2>Sub`` cleans to ``<h4>Title<h2>Sub</h2></h4>``, which
+    cleans to ``<h4>Title</h4><h2>Sub</h2>``. Every pass's output contains only
+    allowlisted markup, so stopping at the cap is still safe; looping just makes
+    ``clean(clean(x)) == clean(x)``, which Person's bio timestamp and the
+    backfill command rely on.
+    """
+    cleaned = nh3.clean(value, **nh3_options)
+    for _ in range(_MAX_CLEAN_PASSES - 1):
+        again = nh3.clean(cleaned, **nh3_options)
+        if again == cleaned:
+            break
+        cleaned = again
+    return cleaned
+
 
 def sanitize_rich_text(value):
     """Return ``value`` with everything outside the rich-text allowlist removed.
 
     ``None`` and ``""`` are returned unchanged so nullable fields keep their
-    value. Text content is always kept; only disallowed tags and attributes go
-    (the *contents* of ``<script>`` and ``<style>`` are dropped too). Every
-    link gets ``rel="noopener noreferrer"``. Idempotent: cleaning a cleaned
-    string returns it unchanged, which the backfill command relies on.
+    value. Text content is kept; disallowed tags are removed (``<table>``,
+    ``<pre>``, ``<h1>`` ... are unwrapped, keeping their text), and so are the
+    *contents* of ``<script>``, ``<style>`` and ``<iframe>``. Every attribute
+    outside the allowlist goes, including ``style``, ``class``, ``id`` and
+    ``target``. Every link gets ``rel="noopener noreferrer"``.
+
+    Cleaning a cleaned string returns it unchanged: the value is cleaned to a
+    fixpoint (see ``_clean_to_fixpoint``), which the backfill command and the
+    Person bio timestamp rely on.
 
     Example:
         >>> sanitize_rich_text('<p onclick="x()">Hi <script>evil()</script><b>there</b></p>')
@@ -57,7 +86,7 @@ def sanitize_rich_text(value):
     """
     if not value:
         return value
-    return nh3.clean(
+    return _clean_to_fixpoint(
         value,
         tags=_RICH_TEXT_TAGS,
         attributes=_RICH_TEXT_ATTRIBUTES,
@@ -69,13 +98,15 @@ def sanitize_rich_text(value):
 def sanitize_inline(value):
     """Return ``value`` keeping only ``<b> <strong> <i> <em> <br>``, no attributes.
 
+    Cleaned to a fixpoint, like ``sanitize_rich_text``.
+
     Example:
         >>> sanitize_inline('Sidewalk <i>AI</i><img src=x onerror=alert(1)>')
         'Sidewalk <i>AI</i>'
     """
     if not value:
         return value
-    return nh3.clean(value, tags=_INLINE_TAGS, attributes={}, url_schemes=_URL_SCHEMES)
+    return _clean_to_fixpoint(value, tags=_INLINE_TAGS, attributes={}, url_schemes=_URL_SCHEMES)
 
 
 def is_safe_link(url):

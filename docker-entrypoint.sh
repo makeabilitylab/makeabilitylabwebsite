@@ -158,10 +158,15 @@ echo "******************************************"
 python manage.py setup_admin_groups
 
 echo "****************** STEP 4.10a/5: docker-entrypoint.sh ************************"
-echo "4.10a Running 'python manage.py sanitize_rich_text_fields' to clean stored HTML in bio/about/description fields"
+echo "4.10a Running 'python manage.py sanitize_rich_text_fields --dry-run' to report stored HTML in bio/about/description fields"
 echo "******************************************"
-# Idempotent: rows that are already clean are skipped. Logs model + pk only.
-python manage.py sanitize_rich_text_fields || echo "sanitize_rich_text_fields failed; continuing startup"
+# DRY RUN for now: it writes nothing and logs, per row that would change, the
+# model, pk, field and the NAMES of the tags/attributes cleaning would remove
+# (never content) to debug.log. Writes get enabled in a later release (drop
+# --dry-run) once that output has been reviewed on both -test and prod and the
+# allowlist in website/utils/html_sanitize.py widened if real content needs it.
+# New and edited rows are already cleaned by each model's save().
+python manage.py sanitize_rich_text_fields --dry-run || echo "sanitize_rich_text_fields failed; continuing startup"
 
 echo "****************** STEP 4.10b/5: docker-entrypoint.sh ************************"
 echo "4.10b Running 'python manage.py restandardize_artifact_filenames' to rename legacy talk/poster/pub files to the standardized scheme (#1401/#1404)"

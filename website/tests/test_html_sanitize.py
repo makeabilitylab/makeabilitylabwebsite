@@ -14,11 +14,14 @@ browser would decode the value back into live markup.
 """
 
 from html.parser import HTMLParser
+from datetime import date
 from io import StringIO
+from unittest import mock
 from unittest.mock import MagicMock
 
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
+from django.db.models.query import QuerySet
 from django.test import SimpleTestCase
 from django.urls import reverse
 
@@ -40,10 +43,14 @@ class _Collector(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.tags = []
+        self.end_tags = []
         self.text = ""
 
     def handle_starttag(self, tag, attrs):
         self.tags.append((tag, dict(attrs)))
+
+    def handle_endtag(self, tag):
+        self.end_tags.append(tag)
 
     def handle_data(self, data):
         self.text += data
@@ -101,6 +108,24 @@ class SanitizeRichTextTests(SimpleTestCase):
         once = sanitize_rich_text('<p>A & B <a href="https://e.org">l</a>' + IMG_PAYLOAD + "</p>")
         self.assertEqual(sanitize_rich_text(once), once)
 
+    def test_misnested_input_cleans_to_a_fixpoint(self):
+        """nh3 can need more than one pass for mis-nested input; a single
+        pass gave '<h4>Title<h2>Sub</h2></h4>', which cleans differently again."""
+        for raw in ("<h4>Title<pre><h2>Sub", "<h4><option><h2></pre>", "<option><s>"):
+            with self.subTest(raw=raw):
+                once = sanitize_rich_text(raw)
+                self.assertEqual(sanitize_rich_text(once), once)
+        self.assertEqual(sanitize_rich_text("<h4>Title<pre><h2>Sub"), "<h4>Title</h4><h2>Sub</h2>")
+
+    def test_style_class_id_and_target_attributes_are_removed(self):
+        cleaned = sanitize_rich_text(
+            '<div style="color:red" class="c" id="i"><a href="https://e.org" target="_blank" '
+            'class="c">l</a><span style="x">s</span></div>')
+        for name, attrs in parse(cleaned).tags:
+            with self.subTest(tag=name):
+                self.assertFalse({"style", "class", "id", "target"} & set(attrs), attrs)
+        self.assertEqual(tag_names(cleaned), ["div", "a", "span"])
+
     def test_none_and_empty_are_returned_unchanged(self):
         self.assertIsNone(sanitize_rich_text(None))
         self.assertEqual(sanitize_rich_text(""), "")
@@ -128,7 +153,9 @@ class LinkCheckTests(SimpleTestCase):
         for url in ("javascript:alert(1)", "JaVaScRiPt:alert(1)", " javascript:alert(1)",
                     "java\tscript:alert(1)", "data:text/html,<script>1</script>",
                     "vbscript:x", "//evil.example", "/\\evil.example", "\\\\evil.example",
-                    "example.org", "", None, 5):
+                    "example.org", "", None, 5,
+                    # Browsers drop tabs/newlines inside a URL, so "/\t/host" is "//host".
+                    "/\t/evil.example", "/\n/evil.example", "https://x\n", "/path ", " /path"):
             with self.subTest(url=url):
                 self.assertFalse(is_safe_link(url))
 
@@ -148,15 +175,41 @@ class ModelSaveSanitizingTests(DatabaseTestCase):
         person.refresh_from_db()
         self.assertEqual(person.bio, "<p>Hello <b>there</b></p><img src=\"x\">")
 
+    OLD_STAMP = date(2001, 2, 3)
+
+    def _person_with_backdated_stamp(self, bio):
+        """A Person whose bio stamp is in the past, so a bump is visible.
+
+        (The stamp is a date, so two saves on the same day would compare equal
+        whether or not save() bumped it.)
+        """
+        person = self.make_person(bio=bio)
+        Person.objects.filter(pk=person.pk).update(bio_datetime_modified=self.OLD_STAMP)
+        return Person.objects.get(pk=person.pk)
+
     def test_person_bio_timestamp_not_bumped_when_only_the_sanitizer_differs(self):
         """Re-saving the same raw bio must not look like an edit."""
-        raw = "<p onclick='x()'>Hello</p>"
-        person = self.make_person(bio=raw)
-        stamped = Person.objects.get(pk=person.pk).bio_datetime_modified
-        again = Person.objects.get(pk=person.pk)
+        raw = "<p onclick='x()'>Hello</p>\r\n<script>y()</script>"
+        again = self._person_with_backdated_stamp(raw)
         again.bio = raw
         again.save()
-        self.assertEqual(Person.objects.get(pk=person.pk).bio_datetime_modified, stamped)
+        self.assertEqual(Person.objects.get(pk=again.pk).bio_datetime_modified, self.OLD_STAMP)
+
+    def test_person_bio_timestamp_not_bumped_by_an_unrelated_edit_of_a_misnested_bio(self):
+        again = self._person_with_backdated_stamp("<h4>Title<pre><h2>Sub")
+        stored = again.bio
+        again.first_name = "Renamed"
+        again.save()
+        fresh = Person.objects.get(pk=again.pk)
+        self.assertEqual(fresh.bio, stored)
+        self.assertEqual(fresh.bio_datetime_modified, self.OLD_STAMP)
+
+    def test_person_bio_timestamp_is_bumped_by_a_real_edit(self):
+        """Control for the two tests above: the stamp does move on an edit."""
+        again = self._person_with_backdated_stamp("<p>Hello</p>")
+        again.bio = "<p>Hello again</p>"
+        again.save()
+        self.assertNotEqual(Person.objects.get(pk=again.pk).bio_datetime_modified, self.OLD_STAMP)
 
     def test_project_about_and_summary(self):
         project = self.make_project(about="<p>About</p><script>x()</script>",
@@ -177,11 +230,14 @@ class ModelSaveSanitizingTests(DatabaseTestCase):
         self.assertEqual(photo.admin_thumbnail(), "")
         photo.picture = MagicMock()
         photo.picture.__bool__ = lambda self: True
-        photo.picture.url = "/media/x' onerror='alert(1).jpg"
-        html = str(photo.admin_thumbnail())
-        tags = parse(html).tags
-        self.assertEqual(len(tags), 1)
-        self.assertEqual(set(tags[0][1]), {"src", "height"})
+        for url in ("/media/x' onerror='alert(1).jpg", '/media/x" onerror="alert(1).jpg'):
+            with self.subTest(url=url):
+                photo.picture.url = url
+                html = str(photo.admin_thumbnail())
+                tags = parse(html).tags
+                self.assertEqual(len(tags), 1)
+                self.assertEqual(set(tags[0][1]), {"src", "height"})
+                self.assertEqual(tags[0][1]["src"], url)
 
 
 class SanitizeCommandTests(DatabaseTestCase):
@@ -218,12 +274,78 @@ class SanitizeCommandTests(DatabaseTestCase):
         self.assertEqual(Award.objects.get(pk=self.award.pk).description, "<p>d</p>")
         self.assertIn("0 row(s) in total", self._run())
 
-    def test_log_names_the_row_but_not_its_content(self):
-        with self.assertLogs("website.management.commands.sanitize_rich_text_fields", level="INFO") as logs:
-            self._run()
-        joined = "\n".join(logs.output)
-        self.assertIn(f"Person pk={self.person.pk}", joined)
-        self.assertNotIn("x()", joined)
+    LOGGER = "website.management.commands.sanitize_rich_text_fields"
+
+    def test_entrypoint_runs_it_as_a_dry_run_for_now(self):
+        """Writes stay off until the dry-run log has been reviewed on both servers."""
+        from pathlib import Path
+        entrypoint = (Path(__file__).resolve().parents[2] / "docker-entrypoint.sh").read_text()
+        runs = [line.strip() for line in entrypoint.splitlines()
+                if line.strip().startswith("python manage.py sanitize_rich_text_fields")]
+        self.assertEqual(len(runs), 1, runs)
+        self.assertIn("--dry-run", runs[0])
+        self.assertIn("||", runs[0])  # a failure never aborts startup
+
+    def test_log_names_the_row_and_what_is_removed_but_never_content(self):
+        # Text that survives cleaning, so logging the cleaned value would show it.
+        Person.objects.filter(pk=self.person.pk).update(
+            bio='<p onclick="ATTRVALUE()">BIOTEXT stays</p><iframe src="https://IFRAMESRC"></iframe>')
+        for args in (("--dry-run",), ()):
+            with self.subTest(args=args):
+                with self.assertLogs(self.LOGGER, level="INFO") as logs:
+                    self._run(*args)
+                joined = "\n".join(logs.output)
+                self.assertIn(f"Person pk={self.person.pk}", joined)
+                # Names of what goes, so a dry run can be reviewed from debug.log...
+                self.assertIn("iframe", joined)
+                self.assertIn("p.onclick", joined)
+                # ...but never the content or an attribute value.
+                for secret in ("BIOTEXT", "ATTRVALUE", "IFRAMESRC", "x()"):
+                    self.assertNotIn(secret, joined)
+
+    def test_removed_markup_lists_tag_and_attribute_names(self):
+        from website.management.commands.sanitize_rich_text_fields import removed_markup
+        raw = '<table><tr><td style="a">t</td></tr></table><p class="c" onclick="v">p</p><a href="/x" target="_blank">l</a>'
+        self.assertEqual(
+            removed_markup(raw, sanitize_rich_text(raw)),
+            "tags=table,td,tr attributes=a.target,p.class,p.onclick,td.style")
+        self.assertEqual(removed_markup("<p>same</p>", "<p>same</p>"), "tags= attributes=")
+
+    def test_writes_with_update_not_save(self):
+        """save() would run its side effects (bio timestamp, image handling)."""
+        with mock.patch.object(Person, "save", side_effect=AssertionError("save() called")), \
+                mock.patch.object(Project, "save", side_effect=AssertionError("save() called")), \
+                mock.patch.object(Award, "save", side_effect=AssertionError("save() called")):
+            out = self._run()
+        self.assertIn("3 row(s) in total", out)
+        self.assertEqual(Person.objects.get(pk=self.person.pk).bio, "<p>Bio</p>")
+
+    def test_a_failing_row_is_logged_not_counted_and_the_run_continues(self):
+        second = self.make_person(first_name="Second", last_name="Row")
+        Person.objects.filter(pk=second.pk).update(bio="<p>Two</p><script>x()</script>")
+        real_update = QuerySet.update
+        calls = []
+
+        def fail_first(qs, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise RuntimeError("simulated write failure")
+            return real_update(qs, **kwargs)
+
+        with mock.patch.object(QuerySet, "update", autospec=True, side_effect=fail_first), \
+                self.assertLogs(self.LOGGER, level="INFO") as logs:
+            out = self._run()
+        self.assertIn("Person: 1 row(s) changed, 1 failed", out)
+        # The later models still ran.
+        self.assertIn("Project: 1 row(s) changed", out)
+        self.assertIn("Award: 1 row(s) changed", out)
+        bios = [Person.objects.get(pk=pk).bio for pk in (self.person.pk, second.pk)]
+        self.assertEqual(sum("<script>" in bio for bio in bios), 1)
+        errors = [line for line in logs.output if line.startswith("ERROR")]
+        self.assertEqual(len(errors), 1)
+        # The failed row has no "changed" line, only the error.
+        infos = [line for line in logs.output if line.startswith("INFO") and "Person pk=" in line]
+        self.assertEqual(len(infos), 1)
 
 
 # --- banners ----------------------------------------------------------------
@@ -263,10 +385,28 @@ class BannerTests(DatabaseTestCase):
         html = self._landing_page_with(title="T", link="javascript:alert(3)")
         self.assertNotIn("javascript:alert(3)", html)
 
+    def assert_anchors_balanced(self, collector):
+        opened = sum(1 for name, _ in collector.tags if name == "a")
+        closed = collector.end_tags.count("a")
+        self.assertEqual(opened, closed, "every <a> needs exactly one </a>")
+
     def test_safe_link_is_rendered_with_a_matching_close_tag(self):
         html = self._landing_page_with(title="T", link="https://example.org/banner")
         collector = parse(html)
         self.assertIn(("a", {"href": "https://example.org/banner"}), collector.tags)
+        self.assert_anchors_balanced(collector)
+
+    def test_unsafe_link_without_a_project_leaves_no_stray_close_tag(self):
+        collector = parse(self._landing_page_with(title="T", link="javascript:alert(3)"))
+        self.assert_anchors_balanced(collector)
+
+    def test_unsafe_link_with_a_project_falls_back_to_the_project_link(self):
+        project = self.make_project(name="Banner Proj", short_name="bannerproj", is_visible=True)
+        collector = parse(self._landing_page_with(
+            title="T", link="javascript:alert(3)", project=project))
+        self.assertIn(("a", {"href": reverse("website:project", args=["bannerproj"])}),
+                      collector.tags)
+        self.assert_anchors_balanced(collector)
 
 
 # --- citations --------------------------------------------------------------
@@ -303,6 +443,18 @@ class CitationEscapingTests(SimpleTestCase):
         html = Publication.get_citation_as_html(pub)
         self.assertEqual(tag_names(html), ["i"])
         self.assertIn(IMG_PAYLOAD, parse(html).text)
+
+    def test_bibtex_html_mode_escapes_authors_and_forum_name(self):
+        for field in ("author", "forum"):
+            with self.subTest(field=field):
+                pub = _mock_publication()
+                if field == "author":
+                    pub.authors.all.return_value[0].get_citation_name.return_value = IMG_PAYLOAD
+                else:
+                    pub.get_formatted_forum_name.return_value = IMG_PAYLOAD
+                html = Publication.get_citation_as_bibtex(pub)
+                self.assertEqual(set(tag_names(html)), {"br"})
+                self.assertIn(IMG_PAYLOAD, parse(html).text)
 
     def test_html_citation_links_only_http_urls(self):
         linked = Publication.get_citation_as_html(_mock_publication(official_url="https://e.org/p?a=1&b=2"))
