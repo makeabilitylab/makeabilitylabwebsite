@@ -87,6 +87,29 @@ Match `git_sha` against the commit you pushed — **not `built_at`**, which has 
 fresh while the host served stale code. The build log is the workflow run's log
 in the repository's GitHub Actions tab (`gh run list --workflow=deploycse-test.yml`).
 
+### Image dependency: ffmpeg (banner videos, #1468)
+
+The image installs Debian's `ffmpeg` package (which also provides `ffprobe`) to
+convert uploaded banner videos. It grows the image by about 560 MB, and the first build after
+it was added is slow, because the new `apt` layer invalidates the cached `pip`
+layer.
+
+`/version.json` reports `"ffmpeg": true` when both tools are on the image's
+PATH. `false` means the bind-mounted checkout is ahead of the image (or the
+image was built without ffmpeg); the site still works, but banner video uploads
+over 10 MB are refused, and smaller ones are served as uploaded, until the image
+is rebuilt. Locally, rebuild with `./run-docker-local-dev.sh --build`.
+
+After a deploy that changes this, check on the test server before tagging:
+
+- `/version.json` shows the new `git_sha` and `"ffmpeg": true`;
+- in `/admin`, upload a banner video: the banner list's **Video** column reads
+  `converting…`, then the converted size (reload to see it change);
+- uploads of about 100, 200 and 250 MB succeed through the CSE proxy (its body
+  limit and timeouts are not in this repo), on campus and on a slower
+  connection. If they fail below 250 MB, lower `MAX_UPLOAD_BYTES` in
+  `website/utils/video_utils.py` or raise the Gunicorn worker timeout.
+
 ## Versioning
 
 We use [Semantic Versioning](https://semver.org/) for production releases.
