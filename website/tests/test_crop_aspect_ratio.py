@@ -102,14 +102,15 @@ ANY_THUMBNAIL_TAG_RE = re.compile(r"{%\s*thumbnail\s")
 
 # Template comments, which never render. {# #} is single-line only in Django.
 COMMENT_RE = re.compile(
-    r"{#[^\n]*?#}|{%\s*comment\b[^%]*%}.*?{%\s*endcomment\s*%}", re.DOTALL
+    r"{#[^\n]*?#}|{%\s*comment\b[^\n]*?%}.*?{%\s*endcomment\s*%}", re.DOTALL
 )
 
 # The crop option, bare (``crop``) or with a value (``crop=True``). A trailing
 # ``as <var>`` is stripped first so ``as crop`` is not read as the option.
+# easy_thumbnails keeps the last of repeated options, so the scan reads the last.
 CROP_FLAG_RE = re.compile(r"(?:^|\s)crop(?:=(?P<value>\S+))?(?=\s|$)")
 AS_VAR_RE = re.compile(r"\sas\s+\w+\s*$")
-FALSY_CROP_VALUES = {"False", "0", "''", '""'}
+FALSY_CROP_VALUES = {"False", "None", "0", "0.0", "''", '""'}
 
 
 def _parse_size(size_str):
@@ -160,7 +161,8 @@ def scan_template(rel, text):
             continue  # no crop box -> nothing to keep WYSIWYG
         # Drop the box expression (so a field name like "icon_cropping" can't
         # be mistaken for the crop option) and any trailing "as <var>".
-        crop = CROP_FLAG_RE.search(AS_VAR_RE.sub("", BOX_RE.sub("", rest)))
+        opts = AS_VAR_RE.sub("", BOX_RE.sub("", rest))
+        crop = ([None] + list(CROP_FLAG_RE.finditer(opts)))[-1]
         if crop is None or crop.group("value") in FALSY_CROP_VALUES:
             continue  # scale-to-fit, no second crop
         tag = m.group(0).strip()
@@ -310,6 +312,9 @@ class CropScannerSelfTests(SimpleTestCase):
             # A '%' inside the arguments.
             "{% thumbnail project.gallery_image '160x90' "
             "box=project.cropping crop=\"50%,0%\" %}",
+            # No space after "{%": the guard must still see the tag.
+            "{%thumbnail project.gallery_image|default:x '160x90' "
+            "box=project.cropping crop %}",
         ):
             with self.subTest(text=text):
                 renders, problems = self.scan(text)
@@ -323,22 +328,49 @@ class CropScannerSelfTests(SimpleTestCase):
             "{# " + live + " #}",
             "{% comment %}\n" + live + "\n{% endcomment %}",
             '{% comment "old sidebar" %}' + live + "{% endcomment %}",
+            '{% comment "50% width experiment" %}' + live + "{% endcomment %}",
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.scan(text), ([], []))
 
+    def test_multi_line_hash_comment_is_not_a_comment(self):
+        """Django renders a multi-line {# #} as text, so the tag inside is live."""
+        live = self.MISMATCH % ("'160x90'", "crop")
+        renders, problems = self.scan("{# note\n" + live + "\n#}")
+        self.assertEqual(problems, [])
+        self.assertEqual(len(renders), 1)
+
     def test_falsy_crop_flag_is_not_a_crop(self):
-        for flag in ("crop=False", "crop=0", "crop=''", 'crop=""', "as crop"):
+        for flag in ("crop=False", "crop=0", "crop=''", 'crop=""', "as crop",
+                     "crop=None", "crop=0.0",
+                     # Repeated options: easy_thumbnails keeps the last one.
+                     "crop crop=False", "crop=True crop=False"):
             with self.subTest(flag=flag):
                 self.assertEqual(self.scan(self.MISMATCH % ("'160x90'", flag)), ([], []))
 
     def test_truthy_crop_flag_is_a_crop(self):
-        for flag in ("crop", "crop=True", 'crop="smart"', "crop upscale=True as t"):
+        for flag in ("crop", "crop=True", 'crop="smart"', "crop upscale=True as t",
+                     "crop=False crop", "crop=False crop=True"):
             with self.subTest(flag=flag):
                 renders, problems = self.scan(self.MISMATCH % ("'160x90'", flag))
                 self.assertEqual(problems, [])
                 self.assertEqual(len(renders), 1)
                 self.assertTrue(is_ratio_mismatch(renders[0]))
+
+    def test_unmapped_box_owner_is_reported(self):
+        renders, problems = self.scan(
+            "{% thumbnail rp.gallery_image '160x96' box=rp.cropping crop %}")
+        self.assertEqual(renders, [])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("BOX_OWNER_MODELS", problems[0])
+
+    def test_unresolvable_size_is_reported(self):
+        for size in ("thumb_size", "'sidebar'"):
+            with self.subTest(size=size):
+                renders, problems = self.scan(self.MISMATCH % (size, "crop"))
+                self.assertEqual(renders, [])
+                self.assertEqual(len(problems), 1)
+                self.assertIn("neither a WxH literal", problems[0])
 
     def test_zero_axis_keeps_the_box_ratio(self):
         """easy_thumbnails fills a 0 axis from the box's own ratio: not a mismatch."""
