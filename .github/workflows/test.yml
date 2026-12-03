@@ -114,8 +114,9 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Browser end-to-end tests (member-page "Load more"/"Load all", bio toggle,
-  # section nav). Kept in a SEPARATE job from `test` so the fast unit/integration
-  # signal stays fast and isolated — a slow or flaky browser run doesn't muddy
+  # section nav; hero carousel; Projects-page topic filter, #1474). Kept in a
+  # SEPARATE job from `test` so the fast unit/integration signal stays fast
+  # and isolated — a slow or flaky browser run doesn't muddy
   # "did the logic break?". Like `test`, this is report-only (it doesn't block
   # the push or the deploy). Playwright + its browser live in requirements-dev.txt
   # only, never in the production image.
@@ -174,7 +175,7 @@ jobs:
         run: python -m playwright install --with-deps chromium
 
       - name: Run end-to-end tests
-        run: python manage.py test website.tests.test_member_e2e website.tests.test_hero_carousel_e2e --settings=makeabilitylab.settings_test --verbosity=2
+        run: python manage.py test website.tests.test_member_e2e website.tests.test_hero_carousel_e2e website.tests.test_project_listing_e2e --settings=makeabilitylab.settings_test --verbosity=2
 
   # Accessibility sweep (Pa11y + Axe, WCAG 2.0 AA). CONTRIBUTING requires Pa11y
   # on UI changes but nothing enforced it (#1278 item 6). This wires it in.

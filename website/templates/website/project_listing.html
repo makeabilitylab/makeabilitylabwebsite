@@ -63,79 +63,87 @@ document.addEventListener('DOMContentLoaded', function() {
     Skip to project list
   </a>
 
+  <!--
+    The page header sits above both columns so the h1 precedes the filter's h2
+    in DOM order and the sidebar heading shares a line with "Active Projects".
+  -->
+  <header class="projects-header">
+    <h1>Projects</h1>
+
+    <!-- Mobile filter dropdown (shown on small screens) -->
+    <div class="filter-mobile-container hidden-md hidden-lg">
+      <label for="filter-mobile-select" class="sr-only">
+        Filter projects by topic
+      </label>
+      <select id="filter-mobile-select"
+              class="filter-mobile-select"
+              aria-describedby="filter-mobile-description">
+        <option value="">All Topics</option>
+        {% for project_umbrella_name, project_list in map_project_umbrella_to_projects.items %}
+        <option value="{{ project_umbrella_name }}">
+          {{ project_umbrella_name }} ({{ project_list|length }})
+        </option>
+        {% endfor %}
+      </select>
+      <span id="filter-mobile-description" class="sr-only">
+        Select a topic to filter the project list
+      </span>
+    </div>
+  </header>
+
+  <!--
+    Live region for filter announcements, used by both the desktop buttons and
+    the mobile <select>. It stays outside the sidebar column, which is
+    display: none below 992px; a live region inside a hidden ancestor is
+    never announced.
+  -->
+  <div id="filter-live-region"
+       class="sr-only"
+       aria-live="polite"
+       aria-atomic="true">
+  </div>
+
   <div class="row row-flex">
-    
+
     <!-- ======================== Filter Sidebar ======================== -->
-    <div class="col-md-2 col-lg-2 hidden-sm hidden-xs">
-      <nav id="project-filter-sidebar" 
-           class="project-filter-sidebar" 
+    <div class="col-md-3 col-lg-2 hidden-sm hidden-xs">
+      <nav id="project-filter-sidebar"
+           class="project-filter-sidebar"
            aria-label="Project filter">
-        
-        <h2 class="filter-heading">Filter by Topic</h2>
-        
-        <!-- Live region announces filter changes to screen readers -->
-        <div id="filter-live-region" 
-             class="sr-only" 
-             aria-live="polite" 
-             aria-atomic="true">
+
+        <div class="filter-head">
+          <h2 class="filter-heading">Topics</h2>
+
+          <!-- Reset button (hidden until a filter is active) -->
+          <button type="button"
+                  id="filter-reset-btn"
+                  class="filter-reset-btn"
+                  aria-label="Clear filter and show all projects"
+                  hidden>
+            Clear
+          </button>
         </div>
 
         <ul class="filter-list" role="list">
           {% for project_umbrella_name, project_list in map_project_umbrella_to_projects.items %}
           <li class="filter-item">
+            {# The count is part of the button's accessible name, e.g. "Accessibility 53 projects" or "AR 1 project". #}
             <button type="button"
                     class="filter-btn"
                     data-filter="{{ project_umbrella_name }}"
-                    aria-pressed="false"
-                    aria-describedby="filter-count-{{ forloop.counter }}">
+                    aria-pressed="false">
               <span class="filter-name">{{ project_umbrella_name }}</span>
-              <span id="filter-count-{{ forloop.counter }}" class="filter-count">
-                {{ project_list|length }}
-              </span>
+              <span class="filter-count">{{ project_list|length }}<span class="sr-only"> project{{ project_list|length|pluralize }}</span></span>
             </button>
           </li>
           {% endfor %}
         </ul>
-
-        <!-- Reset button (hidden until a filter is active) -->
-        <button type="button" 
-                id="filter-reset-btn"
-                class="filter-reset-btn"
-                aria-label="Clear filter and show all projects"
-                style="display: none;">
-          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-          Clear Filter
-        </button>
       </nav>
     </div>
 
     <!-- ======================== Main Content ======================== -->
-    <div class="col-md-10 col-lg-10">
+    <div class="col-md-9 col-lg-10">
       <div id="makelab-projects" class="makelab-content-container">
-        
-        <header class="projects-header">
-          <h1>Projects</h1>
-          
-          <!-- Mobile filter dropdown (shown on small screens) -->
-          <div class="filter-mobile-container hidden-md hidden-lg">
-            <label for="filter-mobile-select" class="sr-only">
-              Filter projects by topic
-            </label>
-            <select id="filter-mobile-select" 
-                    class="filter-mobile-select"
-                    aria-describedby="filter-mobile-description">
-              <option value="">All Topics</option>
-              {% for project_umbrella_name, project_list in map_project_umbrella_to_projects.items %}
-              <option value="{{ project_umbrella_name }}">
-                {{ project_umbrella_name }} ({{ project_list|length }})
-              </option>
-              {% endfor %}
-            </select>
-            <span id="filter-mobile-description" class="sr-only">
-              Select a topic to filter the project list
-            </span>
-          </div>
-        </header>
 
         <!-- Active Projects Section -->
         <section id="active-projects-section" aria-labelledby="active-projects-heading">

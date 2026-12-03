@@ -51,9 +51,10 @@ THUMBNAIL NOTES:
 {% load thumbnail %}
 {% load ml_tags %}
 
+{# data-project-keywords: umbrella short names joined by "|", matched whole by project-listing-filter.js (#1474). #}
 <article class="project-card" 
          role="listitem"
-         data-project-keywords="{% for project_umbrella in project.project_umbrellas.all %}{{ project_umbrella.short_name }} {% endfor %}">
+         data-project-keywords="{% for project_umbrella in project.project_umbrellas.all %}{{ project_umbrella.short_name }}{% if not forloop.last %}|{% endif %}{% endfor %}">
   
   <!-- Project Thumbnail -->
   <div class="project-image">
