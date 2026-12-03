@@ -143,7 +143,14 @@ def _contributions_sentence(person):
     with "including" + the first three. Publication count is appended as a
     plain count rather than a list.
     """
-    projects = sorted(person.get_projects, key=lambda p: p.name)
+    # Only name publicly visible projects: this bio renders on the public
+    # member page, and hidden (private) projects must not leak there. Matches
+    # the truthy check in views.member.get_member_projects (is_visible may be
+    # None, which is treated as hidden).
+    projects = sorted(
+        (p for p in person.get_projects if p.is_visible),
+        key=lambda p: p.name,
+    )
     proj_count = len(projects)
     pub_count = person.publication_set.count()
 
