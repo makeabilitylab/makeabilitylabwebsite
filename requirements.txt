@@ -48,7 +48,7 @@ django==5.2.20
 # PostgreSQL adapter - the most popular PostgreSQL database adapter for Python
 # Note: psycopg2 requires libpq-dev and python3-dev for building from source
 # See: https://pypi.org/project/psycopg2/
-psycopg2==2.9.11
+psycopg2==2.9.13
 
 # -----------------------------------------------------------------------------
 # Development & Debugging
@@ -98,7 +98,7 @@ easy_thumbnails==2.10.1
 # the filter_horizontal-style widget (django-sortedm2m-filter-horizontal-widget)
 # because it's unmaintained and incompatible with sortedm2m 4.x
 # See: https://pypi.org/project/django-sortedm2m/
-django-sortedm2m==4.0.0
+django-sortedm2m==4.1.0
 
 # NOTE: django-sortedm2m-filter-horizontal-widget has been REMOVED
 # It requires django-sortedm2m<4.0.0, which doesn't support Django 5.x
@@ -121,7 +121,7 @@ django-prose-editor[sanitize]==0.26.0
 # in settings.py). Counts live in the database so all Gunicorn workers share
 # them. Its only dependencies are Django and asgiref, both already pinned.
 # See: https://django-axes.readthedocs.io/
-django-axes==9.0.0
+django-axes==9.1.0
 
 # -----------------------------------------------------------------------------
 # WSGI Server (production)
@@ -138,7 +138,7 @@ django-axes==9.0.0
 # UW CSE IT changes required. Worker count and request timeout are tunable via
 # the GUNICORN_WORKERS / GUNICORN_TIMEOUT env vars in docker-entrypoint.sh.
 # See: https://docs.djangoproject.com/en/5.2/howto/deployment/wsgi/gunicorn/
-gunicorn==23.0.0
+gunicorn==27.0.1
 
 # concurrent-log-handler - multiprocess-safe rotating file log handler, used by
 # LOGGING['handlers']['file'] in settings.py. Gunicorn's 3 workers each open the
@@ -146,7 +146,7 @@ gunicorn==23.0.0
 # multiprocess-safe: workers raced on rollover and silently lost log records
 # (issue #1439). This handler takes a cross-process file lock (via its
 # portalocker dependency) around every write and rollover.
-concurrent-log-handler==0.9.29
+concurrent-log-handler==0.9.31
 
 # -----------------------------------------------------------------------------
 # Testing
@@ -161,7 +161,7 @@ factory_boy==3.3.3
 # Faker - realistic fake data (names, sentences, dates) used by the factories.
 # Dependency of factory_boy; pinned explicitly so test data stays reproducible.
 # See: https://faker.readthedocs.io/
-Faker==40.23.0
+Faker==40.69.0
 
 # -----------------------------------------------------------------------------
 # Transitive dependencies (pinned so rebuilds are reproducible) — #1460
@@ -172,12 +172,12 @@ Faker==40.23.0
 # was newest on PyPI. Pinned to exactly the set the 2.35.0 deploy installed
 # (2026-10-24). Bump them deliberately, alongside the package that needs them.
 asgiref==3.13.0             # django
-sqlparse==0.6.0             # django
+sqlparse==0.6.1             # django
 django-js-asset==4.2.0      # django-prose-editor 0.26 breaks on >=5.0 (TypeError on import maps); bump together with prose-editor
-nh3==0.3.7                  # django-prose-editor[sanitize]; the News HTML sanitizer, so never let it float
-portalocker==4.4.1          # concurrent-log-handler
-packaging==26.3             # gunicorn
-cryptography==50.0.2        # pypdf uses it to open AES-encrypted PDFs (optional dep, so nothing pulls it in for us: keep the pin)
+nh3==0.3.8                  # django-prose-editor[sanitize]; the News HTML sanitizer, so never let it float
+portalocker==4.4.2          # concurrent-log-handler
+packaging==26.4             # gunicorn
+cryptography==51.0.0        # pypdf uses it to open AES-encrypted PDFs (optional dep, so nothing pulls it in for us: keep the pin)
 cffi==2.1.1                 # cryptography
 pycparser==3.12             # cffi
 #

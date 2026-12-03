@@ -242,6 +242,11 @@ python manage.py warm_api_thumbnails
 #   GUNICORN_TIMEOUT  per-request worker timeout in seconds. Gunicorn's default
 #                     of 30s can kill slow admin operations (ImageMagick/PDF
 #                     thumbnail generation), so we default to 120.
+#
+# --no-control-socket: Gunicorn 25.1+ opens a Unix control socket by default
+# that can add, kill, or shut down workers (`gunicornc`). We never use it, so
+# keep it closed rather than leave an extra control surface inside the
+# container (#1460).
 echo "****************** STEP 5/5: docker-entrypoint.sh ************************"
 if [ "$DJANGO_ENV" = "TEST" ] || [ "$DJANGO_ENV" = "PROD" ]; then
   GUNICORN_WORKERS="${GUNICORN_WORKERS:-3}"
@@ -252,6 +257,7 @@ if [ "$DJANGO_ENV" = "TEST" ] || [ "$DJANGO_ENV" = "PROD" ]; then
     --bind 0.0.0.0:8000 \
     --workers "$GUNICORN_WORKERS" \
     --timeout "$GUNICORN_TIMEOUT" \
+    --no-control-socket \
     --access-logfile - \
     --error-logfile -
 else

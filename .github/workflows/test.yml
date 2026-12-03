@@ -69,7 +69,7 @@ jobs:
       # it directly here rather than pulling all of requirements-dev.txt, which
       # would drag in Playwright. Keep this pin in sync with requirements-dev.txt.
       - name: Install coverage
-        run: pip install coverage==7.14.1
+        run: pip install coverage==7.18.0
 
       # `coverage run` wraps the same test command and propagates its exit code,
       # so a test failure still fails this step (red ✗ + email). Config is in
