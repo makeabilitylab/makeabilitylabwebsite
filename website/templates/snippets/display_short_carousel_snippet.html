@@ -28,17 +28,19 @@
     <div class="carousel-inner" role="listbox">
         {% for banner in banners %}
             <div class="item {% if forloop.first %}active{% endif %}">
-                {% if banner.link %}
-                    <a href="{{ banner.link }}">
+                {% with banner_link=banner.link|safe_link %}
+                {% if banner_link %}
+                    <a href="{{ banner_link }}">
                 {% elif banner.project %}
                     <a href="{% url 'website:project' banner.project.short_name %}">
                 {% endif %}
                 <div class="fill" style="background-image:url({% thumbnail banner.image '1600x500' box=banner.cropping crop detail %})"
-                     aria-label="{% if banner.alt_text %}{{ banner.alt_text }}{% else %}{{ banner.caption }}{% endif %}"
-                     title="{% if banner.alt_text %}{{ banner.alt_text }}{% else %}{{ banner.caption }}{% endif %}">
+                     aria-label="{% if banner.alt_text %}{{ banner.alt_text }}{% else %}{{ banner.caption|striptags }}{% endif %}"
+                     title="{% if banner.alt_text %}{{ banner.alt_text }}{% else %}{{ banner.caption|striptags }}{% endif %}">
                 </div>
-                {% if banner.link %}</a>
+                {% if banner_link %}</a>
                 {% elif banner.project %}</a>{% endif %}
+                {% endwith %}
             </div>
         {% endfor %}
     </div>

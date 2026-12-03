@@ -211,5 +211,31 @@ ml_admin_site = MakeabilityLabAdminSite(name='admin')
 if not ml_admin_site.is_registered(Group):
     ml_admin_site.register(Group, GroupAdmin)
 
+class MakeabilityLabUserAdmin(UserAdmin):
+    """
+    Django's stock user admin, with each account's access shown in the list.
+
+    The default list shows only "staff status", so a deactivated account or an
+    extra superuser can't be spotted without opening every row. This adds the
+    Active and Superuser flags, the account's groups (Editors / Contributors;
+    see docs/ADMIN_USERS_AND_GROUPS.md) and the last login time.
+    """
+
+    list_display = (
+        'username', 'email', 'first_name', 'last_name',
+        'is_active', 'is_staff', 'is_superuser', 'group_names', 'last_login',
+    )
+
+    def get_queryset(self, request):
+        """Prefetch groups so ``group_names`` doesn't query once per row."""
+        return super().get_queryset(request).prefetch_related('groups')
+
+    @admin.display(description='Groups')
+    def group_names(self, obj):
+        """Comma-separated, alphabetical group names, or '-' when in none."""
+        names = sorted(group.name for group in obj.groups.all())
+        return ', '.join(names) if names else '-'
+
+
 if not ml_admin_site.is_registered(User):
-    ml_admin_site.register(User, UserAdmin)
+    ml_admin_site.register(User, MakeabilityLabUserAdmin)

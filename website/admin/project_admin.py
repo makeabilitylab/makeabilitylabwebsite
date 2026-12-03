@@ -268,12 +268,12 @@ class ProjectAdmin(ImageCroppingMixin, admin.ModelAdmin):
             request.META['QUERY_STRING'] = request.GET.urlencode()
         return super(ProjectAdmin,self).changelist_view(request, extra_context=extra_context)
 
-    @admin.action(description='Mark selected projects as public (visible)')
+    @admin.action(description='Mark selected projects as public (visible)', permissions=['change'])
     def make_public(self, request, queryset):
         updated = queryset.update(is_visible=True)
         self.message_user(request, f'{updated} project(s) marked public.')
 
-    @admin.action(description='Mark selected projects as private (hidden)')
+    @admin.action(description='Mark selected projects as private (hidden)', permissions=['change'])
     def make_private(self, request, queryset):
         updated = queryset.update(is_visible=False)
         self.message_user(request, f'{updated} project(s) marked private.')

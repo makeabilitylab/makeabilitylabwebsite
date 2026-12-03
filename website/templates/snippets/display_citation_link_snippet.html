@@ -64,17 +64,17 @@ CONTEXT VARIABLES:
 
     <div class='citation-content'>
       <div class='citation-text' role='region' aria-label='Citation text'>
-        {{ pub.get_citation_as_html }}
+        {{ pub.get_citation_as_html|force_escape }}
       </div>
       <div class='bibtex-text' role='region' aria-label='BibTeX citation' style='display: none;'>
-        {{ pub.get_citation_as_bibtex }}
+        {{ pub.get_citation_as_bibtex|force_escape }}
       </div>
     </div>
 
     <div class='citation-actions'>
       <button type='button' 
               class='citation-action-btn citation-download' 
-              data-filename='{% get_pub_filename pub '' 30 %}'
+              data-filename='{% get_pub_filename pub '' 30 as cite_filename %}{{ cite_filename|force_escape|force_escape }}'
               aria-label='Download citation file'>
         <i class='fa fa-download' aria-hidden='true'></i>
         <span>Download</span>

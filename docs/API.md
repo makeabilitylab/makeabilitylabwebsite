@@ -40,7 +40,7 @@ Default order: **newest first** (`-date`). Optional, combinable filters:
 |-------------|------------------------|---------------------------------------|
 | `project`   | `?project=sidewalk`    | Publications attached to a project (by `short_name`). |
 | `author`    | `?author=jonfroehlich` | Publications by a person (by `url_name`). |
-| `year`      | `?year=2024`           | Publications in a calendar year.      |
+| `year`      | `?year=2024`           | Publications in a calendar year. A value that is not a 1–4 digit year (1–9999) is ignored. |
 | `type`      | `?type=Conference`     | By venue type (`Conference`, `Journal`, `Poster`, …). |
 | `ordering`  | `?ordering=title`      | One of `date`, `-date`, `title`, `-title`. |
 
@@ -166,6 +166,14 @@ disk and will 404. Ask for a different size in an issue instead.
     changes values for roles spanning a title change — and changes them to the
     ones a roster actually wants. Finished stints are unaffected unless the
     person was promoted mid-stint.
+  - Values, not fields, changed when the site began sanitizing stored HTML (no
+    field was added, renamed or removed). `bio` (people) and `about`/`summary`
+    (projects) are HTML cleaned against an allowlist on save, so they contain
+    entities (`R&amp;D`, not `R&D`) and every link carries
+    `rel="noopener noreferrer"`; strip tags *and decode entities* if you want
+    plain text. `citation_html` (publication detail) is now built with every
+    stored value HTML-escaped and a quoted `href`, and the official URL is a
+    link only when it is an `http(s)` address. `bibtex` is unchanged plain text.
 - Don't hardcode pagination page sizes as a proxy for "all" — page through
   `next`, or set `page_size` explicitly (≤100).
 - URLs in responses (PDFs, thumbnails, page links) are absolute and safe to use

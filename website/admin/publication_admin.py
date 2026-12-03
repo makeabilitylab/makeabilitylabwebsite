@@ -198,12 +198,12 @@ class PublicationAdmin(ArtifactAdmin):
         response['Content-Disposition'] = 'attachment; filename="publications.bib"'
         return response
 
-    @admin.action(description='Mark selected publications as peer-reviewed')
+    @admin.action(description='Mark selected publications as peer-reviewed', permissions=['change'])
     def mark_peer_reviewed(self, request, queryset):
         updated = queryset.update(peer_reviewed=True)
         self.message_user(request, f'{updated} publication(s) marked peer-reviewed.')
 
-    @admin.action(description='Mark selected publications as NOT peer-reviewed')
+    @admin.action(description='Mark selected publications as NOT peer-reviewed', permissions=['change'])
     def unmark_peer_reviewed(self, request, queryset):
         updated = queryset.update(peer_reviewed=False)
         self.message_user(request, f'{updated} publication(s) marked not peer-reviewed.')

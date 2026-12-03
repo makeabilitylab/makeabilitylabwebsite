@@ -118,8 +118,9 @@ def get_backup_status(status_file=None, now=None):
         # On a server this is a real problem — the sidecar never ran, or the
         # status volume isn't mounted. In local dev, where a developer may
         # simply not be running the db-backup service, it is expected and must
-        # not nag. Keyed off DJANGO_ENV rather than DEBUG on purpose: the test
-        # server runs DEBUG=True and still needs to be warned.
+        # not nag. Keyed off DJANGO_ENV rather than DEBUG on purpose: "is this
+        # a server?" is a DJANGO_ENV question (the test server once ran with
+        # DEBUG=True and still needed to be warned).
         status['should_warn'] = getattr(settings, 'DJANGO_ENV', None) in ('PROD', 'TEST')
         return status
 

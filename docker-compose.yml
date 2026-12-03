@@ -65,7 +65,8 @@ services:
     volumes:
       - .:/code
       - ${MEDIA_PATH:-./media}:/code/media
-      - ${CONFIG_PATH:-./config-dev.ini}:/code/config.ini # for loading vars into ConfigParser in Django
+      # Read-only: the site reads its SECRET_KEY and ALLOWED_HOSTS from this file and never needs to write it.
+      - ${CONFIG_PATH:-./config-dev.ini}:/code/config.ini:ro # for loading vars into ConfigParser in Django
       - backup-status:/var/backup-status:ro # read-only: Django reports backup health (#1443)
     depends_on:
       - db
