@@ -134,13 +134,15 @@ def get_landing_page_banners(max_num_banners=5):
     # Exclude banners tied to a private project (#1300) so a hidden project
     # isn't named (with a now-404 link) in the landing carousel. Banners with
     # no project, or a visible project, are unaffected.
-    fav_banners = list(Banner.objects.filter(favorite=True, landing_page=True)
+    # displayable() leaves out a banner whose only media is a video still being
+    # converted (#1468), which would otherwise be an empty slide.
+    fav_banners = list(Banner.objects.displayable().filter(favorite=True, landing_page=True)
                        .exclude(project__is_visible=False).order_by('-date_added'))
     random.shuffle(fav_banners)
     banners = fav_banners[:max_num_banners]
     
     if len(banners) < max_num_banners:
-        other_banners = list(Banner.objects.filter(landing_page=True)
+        other_banners = list(Banner.objects.displayable().filter(landing_page=True)
                         .exclude(project__is_visible=False)
                         .exclude(id__in=[b.id for b in banners]) # exclude banners in original list
                         .order_by('-date_added', '?')[:max_num_banners-len(banners)])

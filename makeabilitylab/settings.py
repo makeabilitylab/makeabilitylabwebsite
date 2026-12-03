@@ -261,10 +261,14 @@ if DJANGO_ENV in ('PROD', 'TEST'):
     SESSION_COOKIE_AGE = 24 * 60 * 60
 
 # Makeability Lab Global Variables, including Makeability Lab version
-ML_WEBSITE_VERSION = "2.36.0" # Keep this updated with each release and also change the short description below
-ML_WEBSITE_VERSION_DESCRIPTION = "Editor-entered text (bios, project descriptions, awards, banners) is now cleaned to a fixed set of formatting tags. Everyone is logged out once and sessions last 24 hours. The Users list shows Active, Superuser, Groups and Last login."
+ML_WEBSITE_VERSION = "2.36.1" # Keep this updated with each release and also change the short description below
+ML_WEBSITE_VERSION_DESCRIPTION = "Django 5.2.20 security release. Editor-entered text (bios, project descriptions, awards, banners) is now cleaned to a fixed set of formatting tags. Everyone is logged out once and sessions last 24 hours. The Users list shows Active, Superuser, Groups and Last login."
 DATE_MAKEABILITYLAB_FORMED = datetime.date(2012, 1, 1)  # Date Makeability Lab was formed
 MAX_BANNERS = 7 # Maximum number of banners on a page
+
+# Banner video conversion (#1468) runs in a daemon thread after the admin save
+# commits. settings_test.py turns this on so tests run the job inline.
+BANNER_VIDEO_CONVERT_INLINE = False
 
 # With the upgrade to Django 3.2, we now need to specify the default auto field for primary keys
 # See: 
