@@ -170,10 +170,6 @@
 .filter-name {
   flex: 1 1 auto;
   min-width: 0;
-  /* Topic labels are ProjectUmbrella.short_name, typed by editors; capitalize
-     each word so a lowercase entry ("accessibility") still reads as a label.
-     Only uppercases first letters, so "EdTech" and "AR" are untouched. */
-  text-transform: capitalize;
 }
 
 .filter-btn:hover {
