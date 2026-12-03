@@ -465,7 +465,7 @@ document.addEventListener('DOMContentLoaded', function() {
         </section>
         {% endif %}
         
-        {# Inactive Lead sections: omit "Former" prefix when the project has ended — redundant since the page header already says the project is completed. See #1245. #}
+        {# Inactive Lead sections: omit "Former" prefix when the project is Past — redundant since the page header already says so. See #1245, #1473. #}
         <!-- Inactive Student Leads -->
         {% if inactive_student_leads %}
         <section class="project-sidebar-section project-desktop-only">

@@ -7,6 +7,7 @@ from website.admin_list_filters import ActiveProjectsFilter
 from image_cropping import ImageCroppingMixin
 
 from django.utils.html import format_html # for formatting thumbnails
+from django.utils import timezone
 from easy_thumbnails.files import get_thumbnailer # for generating thumbnails
 import os # for checking if thumbnail file exists
 from django import forms
@@ -172,10 +173,14 @@ class ProjectAdmin(ImageCroppingMixin, admin.ModelAdmin):
     # --- Annotation-backed changelist columns (sortable; see get_queryset) ---
 
     def status(self, obj):
-        """Derived Active/Past status shown on the public site (#1473)."""
-        if obj.has_ended():
+        """Derived Active/Past status shown on the public site (#1473).
+
+        Reads the clock once, so the two checks can't straddle midnight.
+        """
+        today = timezone.localdate()
+        if obj.has_ended(today=today):
             return 'Past (end date)'
-        if obj.is_past():
+        if obj.is_past_by_inactivity(today=today):
             return 'Past (inactive)'
         return 'Active'
     status.short_description = 'Status'

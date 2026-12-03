@@ -28,6 +28,7 @@ not read those parameters — it always returns the full dataset.
 from datetime import date
 
 from django.contrib.admin.views.decorators import staff_member_required
+from django.utils import timezone
 from django.db.models import Count, Q
 from django.shortcuts import render
 
@@ -47,11 +48,14 @@ def _build_projects_payload():
     """
     Builds the sidebar project list.
 
-    Returns a list of dicts (one per project, ordered by name). people_count is
-    annotated in the query so this does not issue a query per project.
+    Returns a list of dicts (one per project, ordered by name). people_count and
+    the last-activity date behind is_active (#1473) are annotated in the query,
+    so this does not issue a query per project.
     """
+    today = timezone.localdate()
     projects = (
-        Project.objects.annotate(num_people=Count("projectrole__person", distinct=True))
+        Project.objects.with_activity()
+        .annotate(num_people=Count("projectrole__person", distinct=True))
         .order_by("name")
     )
     return [
@@ -59,7 +63,7 @@ def _build_projects_payload():
             "id": project.id,
             "name": project.name,
             "short_name": project.short_name,
-            "is_active": not project.is_past(),
+            "is_active": not project.is_past(today=today),
             "people_count": project.num_people,
         }
         for project in projects

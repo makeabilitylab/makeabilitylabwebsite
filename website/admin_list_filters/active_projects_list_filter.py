@@ -9,7 +9,8 @@ class ActiveProjectsFilter(admin.SimpleListFilter):
 
     Uses the same derived status as the public site (#1473): a project is Past
     when its end_date has passed, or when it has no end_date, isn't marked
-    keep_active, and has had no activity for a year. See ProjectQuerySet.
+    keep_active, and has had no activity for a year (only while
+    settings.PROJECT_INACTIVITY_PAST_ENABLED is on). See ProjectQuerySet.
     """
 
     # Human-readable title which will be displayed in the
@@ -35,6 +36,15 @@ class ActiveProjectsFilter(admin.SimpleListFilter):
             ('Past', _('Past')),
         )
     
+    def value(self):
+        """
+        The selected status. An old bookmarked ``?active_project_status=Archived``
+        link (the pre-#1473 name) is treated as ``Past``, so it both filters and
+        highlights the Past option.
+        """
+        value = super().value()
+        return 'Past' if value == 'Archived' else value
+
     def choices(self, cl):
         for lookup, title in self.lookup_choices:
             yield {
@@ -51,7 +61,7 @@ class ActiveProjectsFilter(admin.SimpleListFilter):
         """
         if self.value() == 'Active' or self.value() == None:
             return queryset.active()
-        elif self.value() in ('Past', 'Archived'):  # 'Archived' = pre-#1473 bookmarks
+        elif self.value() == 'Past':  # includes old 'Archived' links, see value()
             return queryset.past()
         else:
             return queryset

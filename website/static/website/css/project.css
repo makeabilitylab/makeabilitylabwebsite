@@ -753,7 +753,7 @@
   white-space: nowrap;
 }
 
-/* Active = green; completed projects keep the neutral grey chip. */
+/* Active = green; Past projects keep the neutral grey chip. */
 .project-chip--status {
   background: var(--color-status-active-bg);
   color: var(--color-status-active-text);

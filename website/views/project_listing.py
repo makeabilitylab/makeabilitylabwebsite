@@ -1,4 +1,5 @@
 from django.conf import settings # for access to settings variables, see https://docs.djangoproject.com/en/4.0/topics/settings/#using-settings-in-python-code
+from django.utils import timezone # for the site-local date
 from website.models import Project, ProjectUmbrella, Publication
 from django.db.models import Count, Q # see https://docs.djangoproject.com/en/4.2/topics/db/aggregation/
 from django.db.models import OuterRef, Subquery, F
@@ -19,17 +20,20 @@ def project_listing(request):
     latest_publication_dates = Publication.objects.filter(projects=OuterRef('pk')).order_by('-date')
 
     # Split visible projects into Active and Past using the derived status
-    # (#1473): an explicit end_date wins; otherwise a project goes Past after a
-    # year with no new artifact or news unless it's marked keep_active. Same rule
-    # as Project.is_past(). Each section is ordered by most recent pub date;
-    # nulls_last keeps a project with no publication yet from sorting to the top.
-    # Visibility is governed solely by the is_visible flag (#1300).
+    # (#1473): an explicit end_date wins; otherwise, while the inactivity rule
+    # is on (settings.PROJECT_INACTIVITY_PAST_ENABLED), a project goes Past after
+    # a year with no new artifact or news unless it's marked keep_active. Same
+    # rule as Project.is_past(). The clock is read once so a project can't land
+    # in both sections across midnight. Each section is ordered by most recent
+    # pub date; nulls_last keeps a project with no publication yet from sorting
+    # to the top. Visibility is governed solely by the is_visible flag (#1300).
+    today = timezone.localdate()
     visible_projects = Project.objects.filter(is_visible=True)
-    active_projects = (visible_projects.active()
+    active_projects = (visible_projects.active(today=today)
                 .annotate(most_recent_publication=Subquery(latest_publication_dates.values('date')[:1]))
                 .order_by(F('most_recent_publication').desc(nulls_last=True), 'id').distinct())
 
-    past_projects = (visible_projects.past()
+    past_projects = (visible_projects.past(today=today)
                 .annotate(most_recent_publication=Subquery(latest_publication_dates.values('date')[:1]))
                 .order_by(F('most_recent_publication').desc(nulls_last=True), 'id').distinct())
     

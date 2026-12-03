@@ -15,7 +15,7 @@ Co-PI absence is intentionally *not* flagged: many projects legitimately have
 only a PI. The Co-PI count is surfaced as context. Read-only.
 """
 
-from datetime import date
+from django.utils import timezone
 
 from website.admin.data_health.registry import HealthCheck, register_check
 from website.models import Project
@@ -38,7 +38,9 @@ class ProjectLeadershipCheck(HealthCheck):
     ]
 
     def get_rows(self):
-        today = date.today()
+        # Site-local date, read once: the same date decides role activity
+        # and the project's Active/Past status.
+        today = timezone.localdate()
         rows = []
         projects = Project.objects.with_activity().prefetch_related('projectrole_set__person')
         for project in projects:
@@ -59,7 +61,7 @@ class ProjectLeadershipCheck(HealthCheck):
                 )
 
             active_pi_count = sum(1 for r in pi_roles if _is_active(r))
-            is_past = project.is_past()
+            is_past = project.is_past(today=today)
 
             issues = []
             if not pi_roles:

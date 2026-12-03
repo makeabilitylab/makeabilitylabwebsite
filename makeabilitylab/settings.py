@@ -610,6 +610,20 @@ BACKUP_STATUS_FILE = os.environ.get('ML_BACKUP_STATUS_FILE', '/var/backup-status
 # not raise an alarm — but a second consecutive miss should.
 BACKUP_STALE_AFTER_HOURS = int(os.environ.get('ML_BACKUP_STALE_AFTER_HOURS', '36'))
 
+# Project inactivity rule (#1473). When on, a visible project with no end date
+# that isn't marked "Keep active" is shown as Past once nothing new (publication,
+# talk, poster, video, tagged news item, or its start date) is dated within the
+# last 365 days. OFF by default, so deploying the rule changes nothing: Past
+# means only "end date has passed". While it is off, Admin > Data Health >
+# "Projects past by inactivity" lists the projects that WOULD go Past; review
+# that list, tick "Keep active" where needed, then turn it on by setting the
+# GitHub variable PROJECT_INACTIVITY_PAST_ENABLED to 'true' (per deploy
+# environment, test or prod) and redeploying. The deploy workflows pass it in as
+# ML_PROJECT_INACTIVITY_PAST_ENABLED. Read through
+# website.models.project.inactivity_past_enabled().
+PROJECT_INACTIVITY_PAST_ENABLED = (
+    os.environ.get('ML_PROJECT_INACTIVITY_PAST_ENABLED', '').strip().lower() in ('true', '1', 'yes', 'on'))
+
 # Application definition
 INSTALLED_APPS = [
     'website.apps.WebsiteConfig',
