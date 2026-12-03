@@ -207,6 +207,34 @@ def validate_video_upload(value):
         )
 
 
+#: Largest file stored as the served ``Banner.video`` (decimal: 10,000,000
+#: bytes). Kept equal to ``video_utils.MAX_SERVED_BYTES``; defined here too so
+#: this module stays free of the ffmpeg layer.
+BANNER_VIDEO_MAX_BYTES = 10_000_000
+
+
+def validate_banner_video_size(value):
+    """
+    Refuse a new ``Banner.video`` over 10 MB (#1468).
+
+    A backstop, not the main path: the banner admin form diverts every upload
+    to ``Banner.video_original`` and a background job converts it, so a normal
+    upload never reaches this. It catches the no-ffmpeg mode (where a small
+    upload is stored as ``video`` directly) and any other form that assigns
+    ``video``. Existing (committed) files are never re-checked, so legacy
+    oversized banners stay editable.
+    """
+    if not _is_new_upload(value):
+        return
+    size = getattr(value, "size", None)
+    if size is not None and size > BANNER_VIDEO_MAX_BYTES:
+        raise ValidationError(
+            "Banner videos can be at most 10 MB as served. This file is "
+            f"{size / 1_000_000:.1f} MB.",
+            code="banner_video_too_large",
+        )
+
+
 def validate_raw_file_upload(value):
     """
     Validate a raw source file: allowlisted extension + a denylist content

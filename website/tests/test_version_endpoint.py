@@ -155,6 +155,17 @@ class VersionResponseTests(SimpleTestCase):
         data = json.loads(self.client.get("/version/").content)
         self.assertEqual(data["log_rotation"], "RotatingFileHandler")
 
+    def test_reports_ffmpeg_availability(self):
+        """``ffmpeg`` says whether this server can convert banner videos (#1468).
+        False means the checkout is ahead of the image (or the image lacks
+        ffmpeg), so banner uploads over 10 MB are refused."""
+        from unittest import mock
+        from website.utils import video_utils
+        for available in (True, False):
+            with mock.patch.object(video_utils, "ffmpeg_available", return_value=available):
+                data = json.loads(self.client.get("/version/").content)
+            self.assertIs(data["ffmpeg"], available)
+
     def test_build_info_missing_falls_back_to_unknown(self):
         with override_settings():
             # Point at a path that doesn't exist.

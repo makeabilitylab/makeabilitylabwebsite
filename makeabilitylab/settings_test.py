@@ -52,3 +52,7 @@ PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 # state would leak between tests that share a username. The tests that cover
 # the throttle itself (test_login_throttle.py) switch it back on.
 AXES_ENABLED = False
+
+# Run banner video conversions (#1468) inside the on_commit callback instead of
+# a background thread, so a test can capture the callback and see the result.
+BANNER_VIDEO_CONVERT_INLINE = True

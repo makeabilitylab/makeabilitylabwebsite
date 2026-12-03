@@ -309,13 +309,21 @@ TEMPLATE BLOCKS:
         
         {% if banner.video %}
         {% comment %}
-          autoplay is kept so the no-JS baseline still plays the video; carousel.js
-          pauses it under prefers-reduced-motion and via the pause control (#1294).
-          The poster (banner image, when set) is the still shown while paused.
+          Only the first (active) slide autoplays, so the no-JS baseline still
+          plays it; carousel.js calls play() on each slide as it becomes
+          active (#1468). type follows the file and is omitted for .mov, which
+          Chromium would otherwise skip. The poster (banner image, when set) is
+          the still shown while paused (#1294).
+          With a poster: inactive slides get preload="none" (play() starts the
+          download) and the source is gated on prefers-reduced-motion:
+          no-preference, so a visitor who prefers reduced motion downloads no
+          video and sees the poster; pressing Play lifts the gate (carousel.js).
+          Without a poster neither applies: the paused first frame is all that
+          can fill the hero, and gating it would leave the hero black.
         {% endcomment %}
-        <video class="fill banner-video" playsinline autoplay muted loop aria-hidden="true"
+        <video class="fill banner-video" playsinline {% if forloop.first %}autoplay{% elif banner.image %}preload="none"{% endif %} muted loop aria-hidden="true"
                {% if banner.image %}poster="{% thumbnail banner.image '1600x500' box=banner.cropping crop detail %}"{% endif %}>
-          <source src="{{ MEDIA_URL }}{{ banner.video }}" type="video/mp4">
+          <source src="{{ MEDIA_URL }}{{ banner.video }}"{% if banner.video_mime_type %} type="{{ banner.video_mime_type }}"{% endif %}{% if banner.image %} media="(prefers-reduced-motion: no-preference)"{% endif %}>
         </video>
         {% elif banner.image %}
         <div class="fill" 

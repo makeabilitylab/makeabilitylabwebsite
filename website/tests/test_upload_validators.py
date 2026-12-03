@@ -23,6 +23,13 @@ from website.utils.upload_validators import (
 )
 
 
+def _banner_size_validator():
+    # Imported lazily: it is new in #1468, and the rest of this module must
+    # still run on code that predates it.
+    from website.utils.upload_validators import validate_banner_video_size
+    return validate_banner_video_size
+
+
 # --- Sample file headers ---------------------------------------------------
 
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + b"\x00" * 16
@@ -160,3 +167,22 @@ class ExistingFileGateTests(SimpleTestCase):
         validate_pdf_upload(_CommittedFile("legacy.txt"))
         validate_video_upload(_CommittedFile("legacy.avi"))
         validate_raw_file_upload(_CommittedFile("legacy.tex"))
+
+
+class BannerVideoSizeTests(SimpleTestCase):
+    """Backstop on Banner.video (#1468): nothing over 10 MB is stored as the
+    served file. Normal uploads never reach it, because the banner form diverts
+    them to the original and converts them; it catches the no-ffmpeg path and
+    any code that assigns Banner.video directly through a form."""
+
+    def test_banner_video_over_10mb_rejected(self):
+        validate = _banner_size_validator()
+        validate(_upload("ok.mp4", MP4 + b"\x00" * (10_000_000 - len(MP4))))
+        with self.assertRaisesRegex(ValidationError, "10 MB"):
+            validate(_upload("big.mp4", MP4 + b"\x00" * (10_000_001 - len(MP4))))
+
+    def test_committed_banner_video_not_rechecked(self):
+        validate = _banner_size_validator()
+        legacy = _CommittedFile("banner/videos/legacy-40mb.mp4")
+        legacy.size = 40_000_000
+        validate(legacy)  # an existing (stored) file is never re-checked
