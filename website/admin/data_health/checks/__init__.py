@@ -11,6 +11,7 @@ from website.admin.data_health.checks import (  # noqa: F401
     unlinked_artifacts,
     project_health,
     project_leadership,
+    project_activity,
     position_integrity,
     news_health,
     duplicate_keywords,

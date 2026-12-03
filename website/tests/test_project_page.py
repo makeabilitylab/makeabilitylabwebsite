@@ -29,10 +29,13 @@ class ProjectPageMobileMetaTests(DatabaseTestCase):
 
     def setUp(self):
         # Ongoing (no end_date) → "Active"; start in 2021 → date range "2021–Present".
+        # keep_active: with no artifacts, a 2021 start would otherwise go Past
+        # after a year of inactivity (#1473).
         self.project = self.make_project(
             name="Project Sidewalk",
             short_name="sidewalk",
             is_visible=True,
+            keep_active=True,
             start_date=date(2021, 1, 1),
             website="https://example.org/sidewalk",
             data_url="https://example.org/sidewalk/data",
@@ -136,6 +139,6 @@ class ProjectPageMobileMetaEmptyTests(DatabaseTestCase):
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
         html = response.content.decode()
-        # Ended project → "Completed" status, no Team overflow disclosure.
-        self.assertIn("Completed", html)
+        # Ended project → "Past" status (#1473), no Team overflow disclosure.
+        self.assertIn('project-chip--status">Past<', html)
         self.assertNotIn("project-team-more", html)

@@ -1,5 +1,5 @@
 from django.conf import settings # for access to settings variables, see https://docs.djangoproject.com/en/4.0/topics/settings/#using-settings-in-python-code
-from website.models import Person, News, Video
+from website.models import Person, News, Project, Video
 import website.utils.ml_utils as ml_utils
 from website.utils.bio_utils import auto_generate_bio
 from website.utils.metadata import meta_description, absolute_url, render_jsonld
@@ -256,9 +256,13 @@ def get_member_projects(person):
     "See more" pagination in :func:`member_artifacts` relies on.
 
     Returns a list (the artifact-date key is computed in Python, so this can't
-    stay a queryset).
+    stay a queryset). The projects carry the ``last_activity_date`` annotation,
+    so each card's Active/Past date range (#1473) needs no query of its own.
     """
-    projects = [proj for proj in person.get_projects if proj.is_visible]
+    projects = list(Project.objects
+                    .filter(projectrole__person=person, is_visible=True)
+                    .distinct()
+                    .with_activity())
     projects.sort(
         key=lambda proj: (proj.get_most_recent_artifact_date() or date.min, proj.pk),
         reverse=True,

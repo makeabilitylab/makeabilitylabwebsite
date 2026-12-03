@@ -8,7 +8,7 @@ PROJECT LISTING PAGE - Makeability Lab
 Displays all research projects in a filterable grid layout with:
 - Sticky sidebar filter (desktop) with keyboard navigation
 - Responsive grid of project cards
-- Separate sections for active and completed projects
+- Separate sections for active and past projects (#1473)
 
 ACCESSIBILITY FEATURES:
 - Skip link to bypass filter navigation
@@ -169,27 +169,27 @@ document.addEventListener('DOMContentLoaded', function() {
           </p>
         </section>
 
-        <!-- Completed Projects Section -->
+        <!-- Past Projects Section (ids keep "completed" so existing anchors and the JS still work, #1473) -->
         <section id="completed-projects-section" aria-labelledby="completed-projects-heading">
           <h2 id="completed-projects-heading" class="section-heading heading-with-anchor">
-            Completed Projects
+            Past Projects
             <a href="#completed-projects-section" 
                class="header-anchor" 
-               aria-label="Link to completed projects section">
+               aria-label="Link to past projects section">
               <i class="fa-solid fa-link" aria-hidden="true"></i>
             </a>
           </h2>
           
           <div id="project-grid-completed" class="project-grid" role="list">
-            {# completed_projects is already filtered to is_visible projects in the view (#1300) #}
-            {% for project in completed_projects %}
+            {# past_projects is already filtered to is_visible projects in the view (#1300) #}
+            {% for project in past_projects %}
               {% include 'snippets/display_project_snippet.html' %}
             {% endfor %}
           </div>
 
           <!-- Empty state message (shown when filter yields no results) -->
           <p id="no-completed-results" class="no-results-message" style="display: none;">
-            No completed projects match the selected filter.
+            No past projects match the selected filter.
           </p>
         </section>
 

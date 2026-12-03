@@ -189,6 +189,13 @@ grep -cE '^(SECRET_KEY|ALLOWED_HOSTS) *[=:]' /cse/web/research/makelab/secret/co
 
 Production-specific settings are configured in `settings.py` using values from `config.ini`. Local development uses different defaults specified in `docker-compose-local-dev.yml`.
 
+Two switches come from GitHub Actions variables instead, so they can be flipped without a commit: set the variable (per deploy environment, `test` or `prod`, or for the whole repository), then redeploy. The deploy workflows pass each one to the container as an `ML_`-prefixed environment variable.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `DISABLE_LOGIN_THROTTLE` | empty (throttle on) | `true` turns admin login throttling off; see `docs/ADMIN_USERS_AND_GROUPS.md`. |
+| `PROJECT_INACTIVITY_PAST_ENABLED` | empty (rule off) | `true` shows a project with no end date as Past after 365 days without activity (#1473). Before turning it on, review Admin > Data Health > "Projects past by inactivity", which lists the projects that would go Past, and tick "Keep active" on any that are still alive. |
+
 ### Static Files vs. Dynamic Requests (Apache routing)
 
 On both servers, Apache sits in front of the Django container. It serves any URL that maps to a **real file** directly, and only **proxies to Django** (over plain HTTP) for paths that have no matching file. This has a few non-obvious consequences:

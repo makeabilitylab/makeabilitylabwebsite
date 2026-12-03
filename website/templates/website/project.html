@@ -144,7 +144,7 @@ document.addEventListener('DOMContentLoaded', function() {
       sit above the description without pushing it down the page.
       {% endcomment %}
       <div class="project-mobile-meta project-meta-chips">
-        <span class="project-chip project-chip--status">{% if project.has_ended %}Completed{% else %}Active{% endif %}</span>
+        <span class="project-chip project-chip--status">{% if project.is_past %}Past{% else %}Active{% endif %}</span>
         {% if date_str %}<span class="project-chip">{{ date_str }}</span>{% endif %}
         {% if num_contributors %}<span class="project-chip">{{ num_contributors }} contributor{{ num_contributors|pluralize }}</span>{% endif %}
       </div>
@@ -465,7 +465,7 @@ document.addEventListener('DOMContentLoaded', function() {
         </section>
         {% endif %}
         
-        {# Inactive Lead sections: omit "Former" prefix when the project has ended — redundant since the page header already says the project is completed. See #1245. #}
+        {# Inactive Lead sections: omit "Former" prefix only when the explicit end date has passed (every role is closed then). A project Past only by inactivity keeps "Former" to tell departed leads from current ones. See #1245, #1473. #}
         <!-- Inactive Student Leads -->
         {% if inactive_student_leads %}
         <section class="project-sidebar-section project-desktop-only">

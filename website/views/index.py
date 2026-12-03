@@ -4,8 +4,7 @@ import website.utils.ml_utils as ml_utils
 from website.utils.metadata import absolute_url, render_jsonld
 from django.templatetags.static import static
 from django.shortcuts import render # for render https://docs.djangoproject.com/en/4.0/topics/http/shortcuts/#render
-from django.db.models import OuterRef, Subquery, F, Q
-from django.utils import timezone
+from django.db.models import OuterRef, Subquery, F
 
 from django.db.models import Sum # for summing grant funding amounts
 from django.db.models.functions import Coalesce # for replacing None with 0 when summing grant funding amounts
@@ -54,14 +53,12 @@ def index(request):
     # Get the most recent publication date for each project
     latest_publication_dates = Publication.objects.filter(projects=OuterRef('pk')).order_by('-date')
 
-    # Get all visible, active projects (i.e., marked is_visible and with no end
-    # date OR an end date today or in the future; same rule as
-    # Project.has_ended() and the projects listing), ordered by most recent pub date and limited to MAX_NUM_PROJECTS.
-    # Visibility is governed solely by the is_visible flag (#1300). nulls_last
-    # keeps a visible project that has no publication yet from sorting to the top.
-    today = timezone.localdate()
-    active_projects = (Project.objects.filter(is_visible=True)
-                .filter(Q(end_date__isnull=True) | Q(end_date__gte=today))
+    # Get all visible, active projects (derived status, #1473: same rule as
+    # Project.is_past() and the projects listing), ordered by most recent pub
+    # date and limited to MAX_NUM_PROJECTS. Visibility is governed solely by the
+    # is_visible flag (#1300). nulls_last keeps a visible project that has no
+    # publication yet from sorting to the top.
+    active_projects = (Project.objects.filter(is_visible=True).active()
                 .annotate(most_recent_publication=Subquery(latest_publication_dates.values('date')[:1]))
                 .order_by(F('most_recent_publication').desc(nulls_last=True), 'id').distinct())[:MAX_NUM_PROJECTS]
 

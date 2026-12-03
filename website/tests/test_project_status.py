@@ -1,10 +1,19 @@
 """
-Tests that every place deciding whether a Project is "active" or "completed"
-agrees, especially on the boundary day.
+Tests that every place deciding whether a Project with an explicit end date is
+"active" or "past" agrees, especially on the end date itself.
 
-The canonical rule is ``Project.has_ended()``: a project has ended once its
+The end-date rule is ``Project.has_ended()``: a project has ended once its
 ``end_date`` is strictly in the past (``end_date < today``), so a project is
 still active on its end date itself. This matches ``Position``'s rule.
+
+Since #1473 the site's displayed Active/Past status (``Project.is_past()`` and
+``Project.objects.active()/past()``, used by the listing and landing page) also
+counts a year without activity as Past; those rules live in
+test_project_activity.py. For a project *with* an end_date, the displayed
+status is exactly ``has_ended()``, which is what this module pins. The projects
+here have no activity, so inactivity never decides them.
+``get_project_leadership()`` keys its 45-day buffer on ``has_ended()``, not on
+the displayed status.
 
 Before this was pinned, four call sites disagreed:
 
@@ -34,8 +43,8 @@ from website.tests.base import DatabaseTestCase
 
 
 class ProjectStatusConsistencyTests(DatabaseTestCase):
-    """has_ended(), the projects listing, the landing page, and
-    get_project_leadership() agree."""
+    """For projects with an end date: has_ended(), the projects listing, the
+    landing page, and get_project_leadership() agree."""
 
     # 07:59:59 UTC on 4 Mar 2031 is 23:59:59 on 3 Mar in America/Los_Angeles
     # (TIME_ZONE), so the UTC date is a day ahead of the site date. Freezing
@@ -67,7 +76,7 @@ class ProjectStatusConsistencyTests(DatabaseTestCase):
     def test_listing_splits_on_has_ended(self):
         response = self.client.get(reverse("website:projects"))
         active_ids = {p.id for p in response.context["active_projects"]}
-        completed_ids = {p.id for p in response.context["completed_projects"]}
+        completed_ids = {p.id for p in response.context["past_projects"]}
         self.assertEqual(active_ids, {p.id for p in self.active})
         self.assertEqual(completed_ids, {self.ended.id})
 

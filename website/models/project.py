@@ -1,7 +1,9 @@
 from django.db import models
 from django.db.models import Max, Min
 from django.db.models import F, ExpressionWrapper, fields, Sum, Q, Value
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, Greatest
+from django.db.models import OuterRef, Subquery
+from django.conf import settings
 from django.core.exceptions import ValidationError
 
 from image_cropping import ImageRatioField
@@ -29,6 +31,117 @@ _logger = logging.getLogger(__name__)
 import os
 
 PROJECT_THUMBNAIL_SIZE = (500, 300) # 15 : 9 aspect ratio
+
+# A project with no end_date and no activity for more than this many days is
+# shown as "Past" (#1473), while settings.PROJECT_INACTIVITY_PAST_ENABLED is on
+# (see inactivity_past_enabled()). Activity = newest publication/talk/poster/
+# video/tagged news item, or start_date. See Project.is_past().
+INACTIVE_AFTER_DAYS = 365
+
+# Reverse relations whose newest ``date`` counts as project activity. Each is a
+# lookup path from Project, used in a per-relation subquery (one subquery per
+# relation, rather than joining all five at once and multiplying rows).
+ACTIVITY_DATE_LOOKUPS = (
+    'publication__date',
+    'talk__date',
+    'poster__date',
+    'videos__date',
+    'news__date',
+)
+
+
+def inactivity_past_enabled():
+    """
+    True when the inactivity rule decides a project's displayed status (#1473).
+
+    Reads ``settings.PROJECT_INACTIVITY_PAST_ENABLED`` (off by default; set by
+    the ``ML_PROJECT_INACTIVITY_PAST_ENABLED`` environment variable). When off,
+    Past means only "explicit end_date has passed", and the Data Health check
+    "Projects past by inactivity" lists the projects that *would* go Past, so an
+    editor can tick "Keep active" before the rule is switched on. Read at call
+    time so tests can use ``override_settings``.
+    """
+    return bool(getattr(settings, 'PROJECT_INACTIVITY_PAST_ENABLED', False))
+
+
+class ProjectQuerySet(models.QuerySet):
+    """
+    Querysets for the derived Active/Past project status (#1473).
+
+    The status is computed, never stored, so it changes by itself as time
+    passes. ``active()`` / ``past()`` mirror ``Project.is_past()`` exactly
+    (pinned by tests/test_project_activity.py), with the inactivity rule
+    applied only while ``inactivity_past_enabled()``.
+
+    Pass ``today`` when the caller has already read the clock, so a page that
+    calls both ``active()`` and ``past()`` can't put a project in both
+    sections across midnight.
+
+    Usage::
+
+        today = timezone.localdate()
+        Project.objects.filter(is_visible=True).active(today=today)
+        Project.objects.past(today=today)
+        Project.objects.inactive()  # the inactivity rule alone, flag or not
+    """
+
+    def with_activity(self):
+        """
+        Annotate ``last_activity_date``: the latest of the newest related
+        artifact/news date and ``start_date`` (NULL when there's no signal).
+        Postgres GREATEST ignores NULLs, so missing relations don't blank it.
+        Idempotent, so active()/past() can be chained onto an annotated queryset.
+        """
+        if 'last_activity_date' in self.query.annotations:
+            return self
+        subqueries = [
+            Subquery(Project.objects.filter(pk=OuterRef('pk'))
+                     .annotate(newest=Max(lookup)).values('newest')[:1],
+                     output_field=models.DateField())
+            for lookup in ACTIVITY_DATE_LOOKUPS
+        ]
+        return self.annotate(last_activity_date=Greatest(
+            *subqueries, F('start_date'), output_field=models.DateField()))
+
+    @staticmethod
+    def _cutoff(today):
+        return today - timedelta(days=INACTIVE_AFTER_DAYS)
+
+    def _inactive_q(self, today):
+        """No end_date, not keep_active, and last activity before the cutoff."""
+        return Q(end_date__isnull=True, keep_active=False,
+                 last_activity_date__lt=self._cutoff(today))
+
+    def inactive(self, today=None):
+        """
+        Projects that the inactivity rule makes Past, whether or not the rule is
+        enabled: no end_date, not keep_active, last activity more than
+        INACTIVE_AFTER_DAYS ago. While the rule is off these are the projects
+        that *would* go Past (the Data Health review list).
+        """
+        today = today or timezone.localdate()
+        return self.with_activity().filter(self._inactive_q(today))
+
+    def past(self, today=None):
+        """Projects with a passed end_date, or (rule enabled) inactive > 365 days."""
+        today = today or timezone.localdate()
+        if not inactivity_past_enabled():
+            return self.filter(end_date__lt=today)
+        return self.with_activity().filter(Q(end_date__lt=today) | self._inactive_q(today))
+
+    def active(self, today=None):
+        """Everything that is not past (see past())."""
+        today = today or timezone.localdate()
+        not_ended = Q(end_date__isnull=True) | Q(end_date__gte=today)
+        if not inactivity_past_enabled():
+            return self.filter(not_ended)
+        return self.with_activity().filter(
+            Q(end_date__gte=today)
+            | (Q(end_date__isnull=True)
+               & (Q(keep_active=True)
+                  | Q(last_activity_date__isnull=True)
+                  | Q(last_activity_date__gte=self._cutoff(today)))))
+
 
 class Project(models.Model):
     UPLOAD_DIR = 'projects/' # relative path
@@ -85,6 +198,18 @@ class Project(models.Model):
    
     start_date = models.DateField(null=True, blank=True)
     end_date = models.DateField(null=True, blank=True)
+    end_date.help_text = ("Set this when the project ends. Leave blank for ongoing work: a project "
+                          f"with no end date can be shown as Past automatically after {INACTIVE_AFTER_DAYS} "
+                          "days with no new publication, talk, poster, video, or tagged news item "
+                          "(when the site's inactivity rule is switched on).")
+
+    # Long-running projects (e.g., Project Sidewalk) can go a year without a new
+    # artifact and still be very much alive. An explicit past end_date still wins.
+    keep_active = models.BooleanField(default=False)
+    keep_active.verbose_name = "Keep active (long-running project)"
+    keep_active.help_text = ("Check for long-running projects that should stay Active even after "
+                             f"{INACTIVE_AFTER_DAYS} days without a new publication, talk, poster, "
+                             "video, or news item. Has no effect once the end date has passed.")
     project_umbrellas = models.ManyToManyField('ProjectUmbrella', blank=True)
     featured_video = models.ForeignKey('Video', blank=True, null=True, on_delete=models.SET_NULL, related_name='related_project')
     featured_code_repo_url = models.URLField(blank=True, null=True)
@@ -117,6 +242,8 @@ class Project(models.Model):
                        "For example, you can use <b>bold</b>, <i>italics</i>, <a href='https://makeabilitylab.cs.washington.edu'>links</a>")
 
     updated = models.DateField(auto_now=True)
+
+    objects = ProjectQuerySet.as_manager()
 
     def clean(self):
         """
@@ -316,7 +443,7 @@ class Project(models.Model):
             # If we want to match all project umbrellas,
             # we first annotate each project with the count of matching project umbrellas.
             # Then we filter the projects where the count of matching project umbrellas is equal to the count of project umbrellas in the current project.
-            return (Project.objects
+            return (Project.objects.with_activity()  # dates on cards without a query each (#1473)
                     .annotate(matching_count=models.Count('project_umbrellas', filter=models.Q(project_umbrellas__in=self.project_umbrellas.all())))
                     .filter(matching_count=self.project_umbrellas.count())
                     .exclude(id=self.id)  # Exclude the current project from the results
@@ -325,7 +452,7 @@ class Project(models.Model):
         else:
             # If we want to match at least one project umbrella,
             # we simply filter the projects that have any of the same project umbrellas as the current project.
-            return (Project.objects
+            return (Project.objects.with_activity()
                     .filter(project_umbrellas__in=self.project_umbrellas.all())
                     .exclude(id=self.id)  # Exclude the current project from the results
                     .order_by('-start_date')  # Order the results by start_date in descending order
@@ -367,6 +494,10 @@ class Project(models.Model):
 
         # Use list comprehensions to create lists of active and inactive roles
         active_roles = [role for role in all_roles if role.end_date is None or role.end_date >= current_date]
+        # The end-date buffer keys on an explicit end_date (has_ended), not on the
+        # derived Past status (is_past): a project that went Past by inactivity
+        # has no end date to measure the buffer from, and its still-open roles
+        # are its leads of record (#1473).
         if self.has_ended(today=current_date):
             active_roles += [role for role in all_roles if role.end_date is not None and role.end_date >= self.end_date - buffer_days]
             # A role ending after today matches both rules; keep it once, in order.
@@ -498,10 +629,15 @@ class Project(models.Model):
 
     def has_ended(self, today=None):
         """
-        Returns true if the project has ended, i.e., its end_date is strictly in
-        the past (a project is still active on its end date). This is the
-        canonical rule; the projects listing and landing page querysets mirror
-        it (pinned by tests/test_project_status.py).
+        Returns true if the project's explicit end_date is strictly in the past
+        (a project is still active on its end date).
+
+        This is a data fact, not the displayed status: ProjectRole.save() uses it
+        to auto-close roles, which must not happen just because a project went
+        quiet. The site's Active/Past status (listing, landing page, admin
+        Status column) also counts a year of inactivity as Past (#1473); for
+        that, use is_past() or ProjectQuerySet.active()/past(), which agree
+        with this method whenever end_date is set.
 
         :param today: the site-local date to compare against; defaults to
             timezone.localdate(). Pass it when the caller has already read the
@@ -510,6 +646,92 @@ class Project(models.Model):
         if today is None:
             today = timezone.localdate()
         return self.end_date is not None and self.end_date < today
+
+    def get_last_activity_date(self):
+        """
+        Returns the latest of the newest related publication/talk/poster/video/
+        news date and start_date, or None if there is none (#1473).
+
+        Uses the ``last_activity_date`` annotation from
+        ``Project.objects.with_activity()`` (or, while the rule is on,
+        ``active()``/``past()``) when present, so listing pages don't run a
+        query per card. Otherwise it runs
+        one query and caches the result on the instance. Nothing invalidates
+        that cache: re-fetch the project after linking a new artifact to it.
+        """
+        if 'last_activity_date' not in self.__dict__:
+            self.last_activity_date = (Project.objects.with_activity()
+                                       .filter(pk=self.pk)
+                                       .values_list('last_activity_date', flat=True)
+                                       .first()) if self.pk else self.start_date
+        return self.last_activity_date
+
+    def is_inactive(self, today=None):
+        """
+        True if the inactivity rule alone makes this project Past, whether or
+        not the rule is enabled: no end_date, not keep_active, and last activity
+        more than INACTIVE_AFTER_DAYS ago. Mirrors ProjectQuerySet.inactive().
+
+        :param today: the site-local date; defaults to timezone.localdate().
+        """
+        if self.end_date is not None or self.keep_active:
+            return False
+        if today is None:
+            today = timezone.localdate()
+        last = self.get_last_activity_date()
+        return last is not None and last < today - timedelta(days=INACTIVE_AFTER_DAYS)
+
+    def is_past(self, today=None):
+        """
+        Returns true if the project is shown as Past (#1473): its end_date has
+        passed, or, while the inactivity rule is enabled
+        (``inactivity_past_enabled()``), it has no end_date, isn't keep_active,
+        and its last activity is more than INACTIVE_AFTER_DAYS ago. Mirrors
+        ProjectQuerySet.past().
+
+        :param today: the site-local date; defaults to timezone.localdate().
+            Pass it when the caller has already read the clock.
+        """
+        if today is None:
+            today = timezone.localdate()
+        if self.end_date is not None:
+            return self.has_ended(today=today)
+        return inactivity_past_enabled() and self.is_inactive(today=today)
+
+    def is_past_by_inactivity(self, today=None):
+        """True if the project is Past only because it went quiet (no end_date)."""
+        return self.end_date is None and self.is_past(today=today)
+
+    def get_display_end_date(self, today=None):
+        """
+        The end date for the project page's date range: the explicit end_date if
+        set (even a future one, e.g. "2029–2031"), otherwise the last activity
+        date for a project that is past by inactivity, otherwise None (shown as
+        "Present").
+        """
+        if self.end_date is not None:
+            return self.end_date
+        if self.is_past_by_inactivity(today=today):
+            return self.get_last_activity_date()
+        return None
+
+    def get_card_end_date(self, today=None):
+        """
+        The end date for a project card's date range (listing, landing and
+        member pages). Unlike get_display_end_date(), an Active project shows
+        "Present" even when it has a future end_date, as cards always have:
+
+        - ended (end_date passed): the end_date;
+        - Past by inactivity: the last activity date (e.g. "2014 – 2018");
+        - otherwise None, shown as "Present".
+        """
+        if today is None:
+            today = timezone.localdate()
+        if self.has_ended(today=today):
+            return self.end_date
+        if self.is_past_by_inactivity(today=today):
+            return self.get_last_activity_date()
+        return None
 
     def get_most_recent_artifact_date(self):
         """
@@ -706,10 +928,13 @@ class Project(models.Model):
 
     def get_project_dates_str(self):
         """
-        Returns a string representation of the project's start and end dates.
-        If the start and end dates are in the same year, it returns that year.
-        If the end date is None, it returns a string in the format 'start_year–Present'.
-        Otherwise, it returns a string in the format 'start_year–end_year'.
+        Returns a string representation of the project's start and end dates,
+        using get_display_end_date() as the end: the explicit end_date (past or
+        future), or the last activity date for a project that is Past by
+        inactivity (#1473).
+        If the start and end years match, it returns that year.
+        If there is no end, it returns 'start_year–Present'.
+        Otherwise, it returns 'start_year–end_year'.
         """
         # start_date is nullable, so a project may have none. Without it there's
         # no range to format; return "" so the template renders nothing rather
@@ -717,16 +942,20 @@ class Project(models.Model):
         if self.start_date is None:
             return ""
 
-        # If end_date is None, return 'start_year–Present'
-        if self.end_date is None:
+        # Explicit end_date, or the last-activity date for a project that is
+        # past by inactivity (#1473); None means it's still active.
+        end_date = self.get_display_end_date()
+
+        # If there's no end, return 'start_year–Present'
+        if end_date is None:
             return f"{self.start_date.year}–Present"
 
         # If start_date and end_date are in the same year, return that year
-        if self.start_date.year == self.end_date.year:
+        if self.start_date.year == end_date.year:
             return str(self.start_date.year)
 
         # Otherwise, return 'start_year–end_year'
-        return f"{self.start_date.year}–{self.end_date.year}"
+        return f"{self.start_date.year}–{end_date.year}"
 
 
     def get_display_short_name(self):
