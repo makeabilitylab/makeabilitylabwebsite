@@ -266,6 +266,10 @@ ML_WEBSITE_VERSION_DESCRIPTION = "Django 5.2.20 security release. Editor-entered
 DATE_MAKEABILITYLAB_FORMED = datetime.date(2012, 1, 1)  # Date Makeability Lab was formed
 MAX_BANNERS = 7 # Maximum number of banners on a page
 
+# Banner video conversion (#1468) runs in a daemon thread after the admin save
+# commits. settings_test.py turns this on so tests run the job inline.
+BANNER_VIDEO_CONVERT_INLINE = False
+
 # With the upgrade to Django 3.2, we now need to specify the default auto field for primary keys
 # See: 
 #  - https://docs.djangoproject.com/en/3.2/releases/3.2/#customizing-type-of-auto-created-primary-keys

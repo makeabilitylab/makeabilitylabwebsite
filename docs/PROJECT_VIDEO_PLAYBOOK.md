@@ -14,10 +14,10 @@ December 2026 after a batch of new pages; scripts are in `scripts/video/`.
    The poster is what reduced-motion visitors and slow connections see; alt text is what screen
    readers announce (the video itself is `aria-hidden`).
 4. **Small files.** Hero loops target ≤ 2.5 MB (hard cap 10 MB; `make_hero.sh` warns over the
-   target and fails over the cap). Never upload a `.mov` or a full-length video as a banner. Until
-   server-side enforcement lands
-   ([#1468](https://github.com/makeabilitylab/makeabilitylabwebsite/issues/1468)), the admin form
-   still says "ideally 10MB or less" and accepts `.mov`; follow this rule, not the form.
+   target and fails over the cap). Never upload a full-length video as a banner (the form refuses
+   clips over 60 s). The server converts every upload (MP4, WebM or MOV, up to 250 MB) to an MP4 of
+   at most 10 MB ([#1468](https://github.com/makeabilitylab/makeabilitylabwebsite/issues/1468)); a
+   `make_hero.sh` loop already fits, so the server copies it without re-encoding.
 5. **Every project page links an official YouTube video** (`Project.featured_video`). Prefer the lab
    channel ([@MakeabilityLab](https://www.youtube.com/@makeabilitylab)); if a video exists only on a
    student's personal channel, re-upload to the lab channel with the prologue. A conference
