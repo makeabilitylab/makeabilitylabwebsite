@@ -47,6 +47,14 @@ echo ""
 # setfacl -m u:48:rwx /code
 # chown -R apache /code
 
+echo "****************** STEP -2/5: docker-entrypoint.sh ************************"
+echo "-2. Running 'python manage.py tidy_rotated_logs' to delete numbered copies of debug.log"
+echo "******************************************"
+# The log is a single file (backupCount=0 in settings.py); this deletes the
+# debug.log.<n> copies an earlier configuration left in the media tree. It runs
+# first so they are gone as early as possible. Idempotent and never fatal.
+python manage.py tidy_rotated_logs
+
 # Capture build/version info for the /version/ endpoint (#1366).
 # The servers deploy via git, so .git is present and `git rev-parse` works; we
 # capture the short SHA + a timestamp ONCE here (not per request) into a small

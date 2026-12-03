@@ -194,8 +194,9 @@ class BackupWarningSuppressionTests(SimpleTestCase):
     """
     A missing status file means different things in different environments.
 
-    Keyed off DJANGO_ENV, not DEBUG: the test server runs DEBUG=True and still
-    needs to be told its backups aren't running.
+    Keyed off DJANGO_ENV, not DEBUG: whether a host is a server is a different
+    question from whether DEBUG is on, and a server must be told its backups
+    aren't running.
     """
 
     def setUp(self):
