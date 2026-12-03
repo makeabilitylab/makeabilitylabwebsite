@@ -6,7 +6,14 @@
 # See: https://hub.docker.com/_/django/
 # 
 # So, instead, we start from an official Docker-created base image of Python.
-FROM python:3.13.1
+#
+# Keep the tag current (#1460): Dependabot proposes new 3.13.x patch tags, and the
+# weekly Security audit workflow scans this image with Trivy. Pin the Debian
+# release in the tag (-bookworm) so a new Debian release (and its ImageMagick 7)
+# arrives only as a deliberate change, not on a routine rebuild. In Dec 2026 the
+# old python:3.13.1 tag (Debian 12.9, Jan 2025) carried 41 critical and 1,373
+# high fixed vulnerabilities; 3.13.18-bookworm (Debian 12.15) carried 17.
+FROM python:3.13.18-bookworm
 
 RUN echo "Building the Makeability Lab Docker image..."
 
@@ -19,8 +26,9 @@ RUN echo "Building the Makeability Lab Docker image..."
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
 
-# Upgrade pip to avoid version warnings during package installation
-RUN pip install --upgrade pip 
+# Upgrade pip to avoid version warnings during package installation, and the
+# base image's bundled setuptools, which lags its security fixes.
+RUN pip install --upgrade pip setuptools
 
 # Install system dependencies required by the application:
 # - imagemagick: Image processing for thumbnails and conversions
@@ -29,8 +37,14 @@ RUN pip install --upgrade pip
 # - git: lets docker-entrypoint.sh capture the deployed commit SHA into
 #        build-info.json for the /version/ endpoint (#1366)
 #
+# `apt-get upgrade` first: the python base image is rebuilt only every few weeks,
+# so it lags Debian's security updates (zlib, PAM, librsvg, ... in Dec 2026).
+# This picks them up whenever this layer rebuilds, i.e. on any change above it,
+# including a new base image pulled by `docker compose build --pull` on deploy.
+#
 # We clean up the apt cache afterward to reduce the final image size.
 RUN apt-get update \
+    && apt-get --assume-yes upgrade \
     && apt-get --assume-yes install --no-install-recommends \
         imagemagick \
         ghostscript \

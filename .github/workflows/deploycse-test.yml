@@ -23,7 +23,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
-      - run: docker compose build website
+      # --pull: start from the newest published image for the Dockerfile's
+      # FROM tag, so Debian security updates reach every deploy (#1460).
+      - run: docker compose build --pull website
 
       # Preflight: load the Django settings in a throwaway container, with this
       # host's real config.ini mount, env and container user, BEFORE replacing
