@@ -200,3 +200,78 @@ class ProjectListingFilterE2ETests(StaticLiveServerTestCase):
                                        msg=f"hairlines {delta:.2f}px apart at {width}px")
             finally:
                 page.close()
+
+    def test_hairlines_align_and_text_scales_with_larger_default_font(self):
+        """
+        With a 20 px browser default font (base.css sets html to 100%), the
+        sidebar's sizes scale with it: the labels' line-height keeps its
+        ratio to their font size instead of staying a fixed 20 px, and the
+        two hairlines still meet (#1476 review, hard-coded px nit).
+        """
+        page = self._open(1280)
+        try:
+            page.add_style_tag(content="html { font-size: 20px !important; }")
+            page.evaluate("document.fonts.ready")
+            btn = page.evaluate(
+                "(() => { const s = getComputedStyle("
+                "document.querySelector('.filter-btn'));"
+                " return [parseFloat(s.fontSize), parseFloat(s.lineHeight)]; })()"
+            )
+            font_size, line_height = btn
+            self.assertAlmostEqual(line_height / font_size, 20 / 14, delta=0.02,
+                                   msg=f"label line-height {line_height}px on "
+                                       f"{font_size}px text")
+            heading_font = page.evaluate(
+                "parseFloat(getComputedStyle("
+                "document.querySelector('.filter-heading')).fontSize)")
+            self.assertAlmostEqual(heading_font, 13 * 20 / 16, delta=0.1)
+            delta = page.evaluate(
+                "document.querySelector('#active-projects-heading')"
+                ".getBoundingClientRect().bottom - "
+                "document.querySelector('.filter-head')"
+                ".getBoundingClientRect().bottom"
+            )
+            self.assertAlmostEqual(delta, 0, delta=0.5,
+                                   msg=f"hairlines {delta:.2f}px apart")
+        finally:
+            page.close()
+
+    # ---- live region --------------------------------------------------------
+
+    def _live_region_text(self, page):
+        """Wait for the delayed announcement, then return it."""
+        page.wait_for_function(
+            "document.getElementById('filter-live-region').textContent.trim() !== ''")
+        return page.eval_on_selector("#filter-live-region",
+                                     "el => el.textContent.trim()")
+
+    def test_announcement_points_to_clear_on_desktop(self):
+        """
+        "Clear" sits before the topic list, so a keyboard user deep in the
+        list would not otherwise know it appeared; the announcement says so.
+        """
+        page = self._open(1280)
+        try:
+            page.click('.filter-btn[data-filter="Design"]')
+            text = self._live_region_text(page)
+            self.assertIn("Filtered by Design. Showing 1 project.", text)
+            self.assertIn("Clear", text)
+        finally:
+            page.close()
+
+    def test_announcement_does_not_mention_hidden_clear_on_mobile(self):
+        """The mobile layout has no "Clear" button, so don't point to one."""
+        page = self._open(400)
+        try:
+            self._select_mobile_topic(page, "Design")
+            # The live region sits in the desktop sidebar, so read it directly
+            # even though that container is display: none here.
+            page.wait_for_function(
+                "document.getElementById('filter-live-region')"
+                ".textContent.trim() !== ''")
+            text = page.evaluate(
+                "document.getElementById('filter-live-region').textContent.trim()")
+            self.assertIn("Filtered by Design.", text)
+            self.assertNotIn("Clear", text)
+        finally:
+            page.close()
