@@ -15,7 +15,9 @@ Before this was pinned, three call sites disagreed:
     end date was Active on the listing but missing from the landing page.
 """
 
+import datetime
 from datetime import timedelta
+from unittest import mock
 
 from django.urls import reverse
 from django.utils import timezone
@@ -26,8 +28,19 @@ from website.tests.base import DatabaseTestCase
 class ProjectStatusConsistencyTests(DatabaseTestCase):
     """has_ended(), the projects listing, and the landing page agree."""
 
+    # 07:59:59 UTC on 4 Mar 2031 is 23:59:59 on 3 Mar in America/Los_Angeles
+    # (TIME_ZONE), so the UTC date is a day ahead of the site date. Freezing
+    # the clock here does two things: a call site that takes "today" from
+    # timezone.now().date() (the UTC date) gets the wrong day and fails, and
+    # setUp() and the test body can't straddle local midnight.
+    FROZEN_NOW = datetime.datetime(2031, 3, 4, 7, 59, 59, tzinfo=datetime.timezone.utc)
+
     def setUp(self):
+        patcher = mock.patch("django.utils.timezone.now", return_value=self.FROZEN_NOW)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         today = timezone.localdate()
+        assert today == datetime.date(2031, 3, 3), today
         self.ongoing = self.make_project(name="Ongoing", is_visible=True)
         self.ends_future = self.make_project(
             name="Ends Future", is_visible=True, end_date=today + timedelta(days=30))
