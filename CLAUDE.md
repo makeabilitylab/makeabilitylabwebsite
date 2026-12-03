@@ -149,7 +149,7 @@ Every container start runs, in order: `collectstatic` → `makemigrations` → `
 
 **`image_cropping` is an in-repo fork**, not the PyPI `django-image-cropping` (which was EOL Jcrop+jQuery, Django ≤4.0). Like `sortedm2m_filter_horizontal_widget`, the top-level `image_cropping/` package is project source code and shadows/replaces the dropped dependency. Its admin widget is **Cropper.js** (vendored static, no build step): editors preview and crop client-side *before* the first save (#1299/#1269). The data layer is intentionally unchanged — `ImageRatioField` is still a `CharField` whose `deconstruct()` returns `image_cropping.fields.ImageRatioField`, so the gitignored per-environment migrations that `import image_cropping.fields` keep working and the DB column is untouched (a regression test pins this path). See `image_cropping/README.md`. To bump Cropper.js, replace the vendored `static/image_cropping/cropper.min.{js,css}` (stay on the v1.x API; v2 is a different API).
 
-**Project hero videos / YouTube prologue:** follow `docs/PROJECT_VIDEO_PLAYBOOK.md` (no text in hero images/videos, 1600x800 loops ≤ 2.5 MB with a poster and alt text, official video on the lab YouTube channel with the logo prologue). Scripts: `scripts/video/make_hero.sh`, `scripts/video/add_prologue.sh`.
+**Project hero videos / YouTube prologue:** follow `docs/PROJECT_VIDEO_PLAYBOOK.md` (no text in hero images/videos, 1600x800 loops ≤ 2.5 MB with a poster and alt text, official video on the lab YouTube channel with the logo prologue). Scripts: `scripts/video/make_hero.sh`, `scripts/video/add_prologue.sh`. The 2.5 MB is the playbook's target; the server's own limit is the 10 MB MP4 it serves after converting any upload (see Banner videos below).
 
 ### Banner videos (#1468)
 
