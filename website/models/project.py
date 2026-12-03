@@ -369,6 +369,8 @@ class Project(models.Model):
         active_roles = [role for role in all_roles if role.end_date is None or role.end_date >= current_date]
         if self.has_ended():
             active_roles += [role for role in all_roles if role.end_date is not None and role.end_date >= self.end_date - buffer_days]
+            # A role ending after today matches both rules; keep it once, in order.
+            active_roles = list(dict.fromkeys(active_roles))
 
         # Convert active_roles to a set for faster lookups
         active_roles_set = set(active_roles)

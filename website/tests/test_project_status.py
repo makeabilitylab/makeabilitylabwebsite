@@ -117,3 +117,18 @@ class ProjectStatusConsistencyTests(DatabaseTestCase):
 
         self.assertEqual(leadership["active_PIs"], [recent])
         self.assertEqual(leadership["inactive_PIs"], [old])
+
+    def test_leadership_lists_role_outliving_ended_project_once(self):
+        """A role that ends after today on an ended project matches both the
+        current-role rule and the buffer rule; it must be listed once."""
+        today = timezone.localdate()
+        project = self.ended
+        lead = ProjectRole.objects.create(
+            person=self.make_person(first_name="Late", last_name="Lead"),
+            project=project, start_date=today - timedelta(days=500),
+            end_date=today + timedelta(days=5),
+            lead_project_role=LeadProjectRoleTypes.STUDENT_LEAD)
+
+        leadership = project.get_project_leadership()
+
+        self.assertEqual(leadership["active_student_leads"], [lead])
