@@ -261,8 +261,8 @@ if DJANGO_ENV in ('PROD', 'TEST'):
     SESSION_COOKIE_AGE = 24 * 60 * 60
 
 # Makeability Lab Global Variables, including Makeability Lab version
-ML_WEBSITE_VERSION = "2.35.5" # Keep this updated with each release and also change the short description below
-ML_WEBSITE_VERSION_DESCRIPTION = "Each of the three login-throttle pages under Administration (Access attempts, logs, failures) now explains what it records and how to unlock an account."
+ML_WEBSITE_VERSION = "2.36.0" # Keep this updated with each release and also change the short description below
+ML_WEBSITE_VERSION_DESCRIPTION = "Editor-entered text (bios, project descriptions, awards, banners) is now cleaned to a fixed set of formatting tags. Everyone is logged out once and sessions last 24 hours. The Users list shows Active, Superuser, Groups and Last login."
 DATE_MAKEABILITYLAB_FORMED = datetime.date(2012, 1, 1)  # Date Makeability Lab was formed
 MAX_BANNERS = 7 # Maximum number of banners on a page
 
