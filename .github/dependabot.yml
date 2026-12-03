@@ -1,0 +1,67 @@
+# Dependabot version updates (#1460).
+#
+# Security *alerts* and security-update PRs are a repository setting and
+# already on; this file adds *version* updates, so a new release (e.g. a Django
+# security patch) shows up as a PR on release day even before vulnerability
+# databases list it. On 2026-12-03, a day after Django 5.2.20 shipped seven CVE
+# fixes, OSV still listed no vulnerabilities for 5.2.19.
+#
+# Each PR runs the normal Tests workflow. Nothing auto-merges: review, merge to
+# master (deploys -test), check /version.json there, then tag for prod.
+#
+# Deliberately held back (see #1460 for the reasons), so they're ignored here:
+# - Django majors: stay on the 5.2 LTS until the next LTS, 6.2 (~April 2027).
+# - django-sortedm2m 4.1+: changes the post_add signal behavior the author-rename
+#   receiver depends on.
+# - django-js-asset 5+: breaks django-prose-editor 0.26; bump them together.
+# - gunicorn 27+: deferred in the #1460 plan.
+# - Python base image minors (3.14): the plan stays on 3.13.
+# When one of these is taken on deliberately, delete its ignore entry.
+
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"            # requirements.txt and requirements-dev.txt
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "America/Los_Angeles"
+    open-pull-requests-limit: 10
+    labels: ["Dependencies"]
+    groups:
+      # Patch releases of everything in one PR a week; minors and majors stay
+      # separate so a regression is easy to bisect.
+      patch-updates:
+        applies-to: version-updates
+        update-types: ["patch"]
+    ignore:
+      - dependency-name: "django"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "django-sortedm2m"
+        versions: [">=4.1"]
+      - dependency-name: "django-js-asset"
+        versions: [">=5"]
+      - dependency-name: "gunicorn"
+        versions: [">=27"]
+
+  - package-ecosystem: "docker"
+    directory: "/"            # Dockerfile: the python base image
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "America/Los_Angeles"
+    labels: ["Dependencies", "Docker"]
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    labels: ["Dependencies"]
+    groups:
+      actions:
+        patterns: ["*"]
