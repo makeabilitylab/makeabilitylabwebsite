@@ -24,9 +24,10 @@ and comparing its target size to the ratio declared on the model's crop field.
 The ratio is read from the model, so changing a model's crop size also trips
 this test.
 
-The scan is deliberately strict: a ``box=`` owner variable it cannot map to a
-model, or a size token it cannot resolve, fails the test (with instructions)
-rather than being skipped silently.
+The scan is deliberately strict: a thumbnail tag it cannot parse, a ``box=``
+owner variable it cannot map to a model, or a size token it cannot resolve,
+fails the test (with instructions) rather than being skipped silently.
+``CropScannerSelfTests`` pins the scanner itself on small hand-written tags.
 
 Intentional exceptions (a single stored crop box genuinely cannot be WYSIWYG at
 these ratios) are listed in ``OPEN_GRAPH_SIZE`` and ``ALLOWED_EXCEPTIONS`` with
@@ -94,6 +95,22 @@ BOX_RE = re.compile(r"\bbox=(?P<box>[\w.]+)")
 SIZE_LITERAL_RE = re.compile(r"^['\"]?(?P<w>\d+)x(?P<h>\d+)['\"]?$")
 SIZE_VARIABLE_RE = re.compile(r"^(?P<owner>[\w.]+)\.get_thumbnail_size_as_str$")
 
+# Any thumbnail tag at all. Every one of these must also match THUMBNAIL_TAG_RE
+# (e.g. a filter on the source, or a '%' in the arguments, would not), so a tag
+# the strict regex can't read is reported instead of skipped.
+ANY_THUMBNAIL_TAG_RE = re.compile(r"{%\s*thumbnail\s")
+
+# Template comments, which never render. {# #} is single-line only in Django.
+COMMENT_RE = re.compile(
+    r"{#[^\n]*?#}|{%\s*comment\b[^%]*%}.*?{%\s*endcomment\s*%}", re.DOTALL
+)
+
+# The crop option, bare (``crop``) or with a value (``crop=True``). A trailing
+# ``as <var>`` is stripped first so ``as crop`` is not read as the option.
+CROP_FLAG_RE = re.compile(r"(?:^|\s)crop(?:=(?P<value>\S+))?(?=\s|$)")
+AS_VAR_RE = re.compile(r"\sas\s+\w+\s*$")
+FALSY_CROP_VALUES = {"False", "0", "''", '""'}
+
 
 def _parse_size(size_str):
     """Parse a 'WxH' string into an (int, int) tuple, or None if it isn't one."""
@@ -101,85 +118,131 @@ def _parse_size(size_str):
     return (int(m.group("w")), int(m.group("h"))) if m else None
 
 
+def scan_template(rel, text):
+    """
+    Scan one template's text for cropped ``{% thumbnail %}`` renders.
+
+    Only tags with both a ``box=`` and a truthy ``crop`` option are included:
+    a non-crop render scales-to-fit and leaves the editor's box intact, so it
+    cannot trigger the second center-crop. Commented-out tags are ignored.
+
+    Args:
+        rel: the template path, used only in messages.
+        text: the template source.
+
+    Returns:
+        (renders, problems): ``renders`` is a list of dicts with keys
+        ``template``, ``box``, ``w``, ``h``, ``crop_w``, ``crop_h`` and
+        ``tag``; ``problems`` lists tags the scan could not resolve.
+
+    Example:
+        >>> scan_template("t.html", "{% thumbnail p.gallery_image '160x96' "
+        ...               "box=project.cropping crop %}")[0][0]["w"]
+        160
+    """
+    renders, problems = [], []
+    text = COMMENT_RE.sub("", text)
+
+    parsed_starts = {m.start() for m in THUMBNAIL_TAG_RE.finditer(text)}
+    for m in ANY_THUMBNAIL_TAG_RE.finditer(text):
+        if m.start() not in parsed_starts:
+            end = text.find("%}", m.start())
+            tag = text[m.start():end + 2] if end != -1 else text[m.start():]
+            problems.append(
+                f"  {rel}: the scan cannot parse this thumbnail tag; teach "
+                f"THUMBNAIL_TAG_RE to read it.\n    {tag}"
+            )
+
+    for m in THUMBNAIL_TAG_RE.finditer(text):
+        rest = m.group("rest")
+        box_match = BOX_RE.search(rest)
+        if not box_match:
+            continue  # no crop box -> nothing to keep WYSIWYG
+        # Drop the box expression (so a field name like "icon_cropping" can't
+        # be mistaken for the crop option) and any trailing "as <var>".
+        crop = CROP_FLAG_RE.search(AS_VAR_RE.sub("", BOX_RE.sub("", rest)))
+        if crop is None or crop.group("value") in FALSY_CROP_VALUES:
+            continue  # scale-to-fit, no second crop
+        tag = m.group(0).strip()
+        box = box_match.group("box")
+        owner, _, field_name = box.rpartition(".")
+
+        model = BOX_OWNER_MODELS.get(owner)
+        if model is None:
+            problems.append(
+                f"  {rel}: box owner {owner!r} is not in "
+                f"BOX_OWNER_MODELS; add it with its model.\n    {tag}"
+            )
+            continue
+        field = model._meta.get_field(field_name)
+
+        size = m.group("size")
+        parsed = _parse_size(size)
+        if parsed is None:
+            var = SIZE_VARIABLE_RE.match(size)
+            var_model = BOX_OWNER_MODELS.get(var.group("owner")) if var else None
+            if var_model is None:
+                problems.append(
+                    f"  {rel}: size {size!r} is neither a WxH literal "
+                    "nor <var>.get_thumbnail_size_as_str with <var> in "
+                    f"BOX_OWNER_MODELS; teach the scan to resolve it.\n    {tag}"
+                )
+                continue
+            parsed = _parse_size(var_model.get_thumbnail_size_as_str())
+
+        renders.append({
+            "template": rel,
+            "box": box,
+            "w": parsed[0],
+            "h": parsed[1],
+            "crop_w": field.width,
+            "crop_h": field.height,
+            "tag": tag,
+        })
+    return renders, problems
+
+
+def is_ratio_mismatch(render):
+    """
+    True if a render's target size has a different aspect ratio from its crop.
+
+    A 0 axis (``160x0``, ``0x96``) is never a mismatch: easy_thumbnails fills
+    it in from the cropped box's own ratio, so there is no second crop.
+    """
+    if render["w"] == 0 or render["h"] == 0:
+        return False
+    aspect = render["w"] / render["h"]
+    crop_aspect = render["crop_w"] / render["crop_h"]
+    return abs(aspect - crop_aspect) > ASPECT_TOLERANCE
+
+
+def scan_all_templates():
+    """Run ``scan_template`` over every app template; returns (renders, problems)."""
+    renders, problems = [], []
+    for template in sorted(TEMPLATES_DIR.rglob("*.html")):
+        r, p = scan_template(
+            template.relative_to(TEMPLATES_DIR), template.read_text(encoding="utf-8")
+        )
+        renders += r
+        problems += p
+    return renders, problems
+
+
 class CropAspectRatioTests(SimpleTestCase):
     """Every cropped on-page render must match its crop field's aspect ratio."""
 
-    def _crop_renders(self):
-        """
-        Scan the app templates for cropped ``{% thumbnail %}`` renders.
-
-        Only tags with both a ``box=`` and a bare ``crop`` flag are included: a
-        non-crop render scales-to-fit and leaves the editor's box intact, so it
-        cannot trigger the second center-crop.
-
-        Returns:
-            (renders, problems): ``renders`` is a list of dicts with keys
-            ``template``, ``box``, ``w``, ``h``, ``crop_w``, ``crop_h`` and
-            ``tag``; ``problems`` lists tags the scan could not resolve.
-        """
-        renders, problems = [], []
-        for template in sorted(TEMPLATES_DIR.rglob("*.html")):
-            text = template.read_text(encoding="utf-8")
-            rel = template.relative_to(TEMPLATES_DIR)
-            for m in THUMBNAIL_TAG_RE.finditer(text):
-                rest = m.group("rest")
-                box_match = BOX_RE.search(rest)
-                if not box_match:
-                    continue  # no crop box -> nothing to keep WYSIWYG
-                # Drop the box expression so a field name like "icon_cropping"
-                # can't be mistaken for the crop flag.
-                if not re.search(r"\bcrop\b", BOX_RE.sub("", rest)):
-                    continue  # scale-to-fit, no second crop
-                tag = m.group(0).strip()
-                box = box_match.group("box")
-                owner, _, field_name = box.rpartition(".")
-
-                model = BOX_OWNER_MODELS.get(owner)
-                if model is None:
-                    problems.append(
-                        f"  {rel}: box owner {owner!r} is not in "
-                        f"BOX_OWNER_MODELS; add it with its model.\n    {tag}"
-                    )
-                    continue
-                field = model._meta.get_field(field_name)
-
-                size = m.group("size")
-                parsed = _parse_size(size)
-                if parsed is None:
-                    var = SIZE_VARIABLE_RE.match(size)
-                    var_model = BOX_OWNER_MODELS.get(var.group("owner")) if var else None
-                    if var_model is None:
-                        problems.append(
-                            f"  {rel}: size {size!r} is neither a WxH literal "
-                            "nor <var>.get_thumbnail_size_as_str with <var> in "
-                            f"BOX_OWNER_MODELS; teach the scan to resolve it.\n    {tag}"
-                        )
-                        continue
-                    parsed = _parse_size(var_model.get_thumbnail_size_as_str())
-
-                renders.append({
-                    "template": rel,
-                    "box": box,
-                    "w": parsed[0],
-                    "h": parsed[1],
-                    "crop_w": field.width,
-                    "crop_h": field.height,
-                    "tag": tag,
-                })
-        return renders, problems
-
     def test_scan_resolves_every_cropped_render(self):
         """Fail loudly on any cropped render the scan cannot check."""
-        _, problems = self._crop_renders()
+        _, problems = scan_all_templates()
         self.assertFalse(
             problems,
-            "These cropped thumbnail renders could not be checked:\n"
+            "These thumbnail tags could not be checked:\n"
             + "\n".join(problems),
         )
 
     def test_scan_finds_known_renders(self):
         """Guard against the regex silently matching nothing (false pass)."""
-        renders, _ = self._crop_renders()
+        renders, _ = scan_all_templates()
         self.assertGreaterEqual(
             len(renders), 25,
             f"Expected about 30 cropped renders, found {len(renders)}. Has the "
@@ -197,18 +260,16 @@ class CropAspectRatioTests(SimpleTestCase):
         )
 
     def test_on_page_crop_renders_match_crop_aspect(self):
-        renders, _ = self._crop_renders()
+        renders, _ = scan_all_templates()
         mismatches = []
         for r in renders:
             w, h = r["w"], r["h"]
             if (w, h) == OPEN_GRAPH_SIZE or (r["box"], w, h) in ALLOWED_EXCEPTIONS:
                 continue
-            aspect = w / h
-            crop_aspect = r["crop_w"] / r["crop_h"]
-            if abs(aspect - crop_aspect) > ASPECT_TOLERANCE:
+            if is_ratio_mismatch(r):
                 mismatches.append(
-                    f"  {r['template']}: {w}x{h} (ratio {aspect:.3f}) != crop "
-                    f"ratio {crop_aspect:.3f} ({r['box']} is "
+                    f"  {r['template']}: {w}x{h} (ratio {w / h:.3f}) != crop "
+                    f"ratio {r['crop_w'] / r['crop_h']:.3f} ({r['box']} is "
                     f"{r['crop_w']}x{r['crop_h']})\n    {r['tag']}"
                 )
 
@@ -220,3 +281,70 @@ class CropAspectRatioTests(SimpleTestCase):
             "to share the crop ratio, or add it to ALLOWED_EXCEPTIONS with a "
             "reason:\n" + "\n".join(mismatches),
         )
+
+    def test_every_allowed_exception_is_used(self):
+        """A stale exemption would silently exempt a later render of that field."""
+        used = {(r["box"], r["w"], r["h"]) for r in scan_all_templates()[0]}
+        for key in ALLOWED_EXCEPTIONS:
+            self.assertTrue(
+                key in used,
+                f"ALLOWED_EXCEPTIONS entry {key} matches no render any more; "
+                "remove it.",
+            )
+
+
+class CropScannerSelfTests(SimpleTestCase):
+    """The scanner itself, on small hand-written templates."""
+
+    MISMATCH = "{%% thumbnail project.gallery_image %s box=project.cropping %s %%}"
+
+    def scan(self, text):
+        return scan_template("probe.html", text)
+
+    def test_unparseable_tag_is_reported_not_skipped(self):
+        """A tag the strict regex can't read must be a problem, not a pass."""
+        for text in (
+            # A filter on the source is valid easy_thumbnails syntax.
+            "{% thumbnail project.gallery_image|default:x '160x90' "
+            "box=project.cropping crop=True %}",
+            # A '%' inside the arguments.
+            "{% thumbnail project.gallery_image '160x90' "
+            "box=project.cropping crop=\"50%,0%\" %}",
+        ):
+            with self.subTest(text=text):
+                renders, problems = self.scan(text)
+                self.assertEqual(renders, [])
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("cannot parse", problems[0])
+
+    def test_commented_out_tags_are_ignored(self):
+        live = self.MISMATCH % ("'160x90'", "crop")
+        for text in (
+            "{# " + live + " #}",
+            "{% comment %}\n" + live + "\n{% endcomment %}",
+            '{% comment "old sidebar" %}' + live + "{% endcomment %}",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.scan(text), ([], []))
+
+    def test_falsy_crop_flag_is_not_a_crop(self):
+        for flag in ("crop=False", "crop=0", "crop=''", 'crop=""', "as crop"):
+            with self.subTest(flag=flag):
+                self.assertEqual(self.scan(self.MISMATCH % ("'160x90'", flag)), ([], []))
+
+    def test_truthy_crop_flag_is_a_crop(self):
+        for flag in ("crop", "crop=True", 'crop="smart"', "crop upscale=True as t"):
+            with self.subTest(flag=flag):
+                renders, problems = self.scan(self.MISMATCH % ("'160x90'", flag))
+                self.assertEqual(problems, [])
+                self.assertEqual(len(renders), 1)
+                self.assertTrue(is_ratio_mismatch(renders[0]))
+
+    def test_zero_axis_keeps_the_box_ratio(self):
+        """easy_thumbnails fills a 0 axis from the box's own ratio: not a mismatch."""
+        for size in ("'160x0'", "'0x96'"):
+            with self.subTest(size=size):
+                renders, problems = self.scan(self.MISMATCH % (size, "crop"))
+                self.assertEqual(problems, [])
+                self.assertEqual(len(renders), 1)
+                self.assertFalse(is_ratio_mismatch(renders[0]))
