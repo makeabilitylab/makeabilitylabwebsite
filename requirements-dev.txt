@@ -14,10 +14,10 @@
 # Pin Playwright so the pip package and the installed browser build stay in
 # lockstep (a mismatch makes `playwright install` download the wrong revision).
 -r requirements.txt
-playwright==1.60.0
+playwright==1.65.3
 
 # coverage.py — test-coverage measurement (#1278 item 4). Used locally
 # (`coverage run manage.py test ...`, see .coveragerc) and pinned identically in
 # the CI `test` job, which installs it directly rather than pulling all of
 # requirements-dev.txt (it has no need for Playwright). Keep the two pins in sync.
-coverage==7.14.1
+coverage==7.18.0
