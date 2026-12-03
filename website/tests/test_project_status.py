@@ -6,13 +6,19 @@ The canonical rule is ``Project.has_ended()``: a project has ended once its
 ``end_date`` is strictly in the past (``end_date < today``), so a project is
 still active on its end date itself. This matches ``Position``'s rule.
 
-Before this was pinned, three call sites disagreed:
+Before this was pinned, four call sites disagreed:
 
   * ``has_ended()`` (project page chip) used ``end_date < today``;
   * the projects listing used ``end_date <= today`` for "completed", so a
     project ending today was listed as Completed while its page said Active;
   * the landing page required ``end_date IS NULL``, so a project with a future
-    end date was Active on the listing but missing from the landing page.
+    end date was Active on the listing but missing from the landing page;
+  * ``get_project_leadership()`` used its own ``end_date <= today`` (UTC) to
+    decide when the 45-day leadership buffer applies, so on the end date it
+    listed departed PIs as current and duplicated leads.
+
+The leadership tests also pin both sides of that buffer, that a role is
+listed once, and that one call reads the clock once.
 """
 
 import datetime
@@ -28,7 +34,8 @@ from website.tests.base import DatabaseTestCase
 
 
 class ProjectStatusConsistencyTests(DatabaseTestCase):
-    """has_ended(), the projects listing, and the landing page agree."""
+    """has_ended(), the projects listing, the landing page, and
+    get_project_leadership() agree."""
 
     # 07:59:59 UTC on 4 Mar 2031 is 23:59:59 on 3 Mar in America/Los_Angeles
     # (TIME_ZONE), so the UTC date is a day ahead of the site date. Freezing
@@ -42,7 +49,7 @@ class ProjectStatusConsistencyTests(DatabaseTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         today = timezone.localdate()
-        assert today == datetime.date(2031, 3, 3), today
+        self.assertEqual(today, datetime.date(2031, 3, 3))
         self.ongoing = self.make_project(name="Ongoing", is_visible=True)
         self.ends_future = self.make_project(
             name="Ends Future", is_visible=True, end_date=today + timedelta(days=30))
