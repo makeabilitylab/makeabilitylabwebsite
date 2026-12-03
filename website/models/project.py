@@ -8,7 +8,7 @@ from image_cropping import ImageRatioField
 from website.utils.upload_validators import validate_image_upload
 from website.utils.html_sanitize import sanitize_rich_text
 
-from datetime import date, datetime, timedelta
+from datetime import timedelta
 from django.utils import timezone
 
 from .sponsor import Sponsor
