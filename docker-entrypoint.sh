@@ -87,6 +87,19 @@ echo "******************************************"
 python manage.py makemigrations website
 python manage.py migrate website
 
+echo "****************** STEP 3.1/5: docker-entrypoint.sh ************************"
+echo "3.1 Running 'python manage.py add_missing_model_columns' to add any table/column the models define but the DB lacks"
+echo "******************************************"
+# Safety net for the two steps above. website/migrations/ is gitignored and
+# regenerated here, and when that regeneration adds nothing (the directory is
+# not writable by this container's user, or a fresh 0001_initial is already
+# recorded as applied), new model fields never reach the database and every
+# query on that model fails. This compares each website model with the live
+# schema and adds what is missing with Django's schema editor -- no migration
+# files involved. Additive only (never drops or alters) and idempotent. A
+# failure is reported and startup continues.
+python manage.py add_missing_model_columns || echo "add_missing_model_columns reported failures; continuing startup"
+
 echo "****************** STEP 4/5: docker-entrypoint.sh ************************"
 echo "4.0 Running 'python manage.py delete_unused_files' to delete unused files in file system"
 echo "******************************************"

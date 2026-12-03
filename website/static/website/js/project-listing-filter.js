@@ -59,6 +59,9 @@ const ProjectFilter = (function() {
   /** Animation duration in milliseconds */
   const FADE_DURATION = 500; // Match with CSS transition duration for .project-card
 
+  /** Separator between umbrella names in a card's data-project-keywords */
+  const KEYWORD_DELIMITER = '|';
+
 
   // ==========================================================================
   // INITIALIZATION
@@ -254,8 +257,7 @@ const ProjectFilter = (function() {
     let completedVisibleCount = 0;
 
     elements.projectCards.forEach(function(card) {
-      const keywords = card.dataset.projectKeywords || '';
-      const matches = keywords.indexOf(filterKeyword) !== -1;
+      const matches = cardHasTopic(card, filterKeyword);
       const isInActiveGrid = elements.activeGrid && elements.activeGrid.contains(card);
 
       if (matches) {
@@ -272,6 +274,31 @@ const ProjectFilter = (function() {
 
     // Update empty state messages
     updateEmptyStates(activeVisibleCount, completedVisibleCount);
+  }
+
+
+  /**
+   * Whether a card belongs to the given topic. data-project-keywords holds the
+   * card's umbrella short names joined with KEYWORD_DELIMITER (see
+   * display_project_snippet.html), so we split and compare whole names.
+   * A substring test would let "Design" match "Maker/Design Tools" (#1474).
+   *
+   * @private
+   * @param {HTMLElement} card - A .project-card element
+   * @param {string} filterKeyword - An umbrella short name (a button's data-filter)
+   * @returns {boolean} True if the card is tagged with exactly that name
+   *
+   * @example
+   * // <article data-project-keywords="Maker/Design Tools|Accessibility">
+   * cardHasTopic(card, 'Design');        // false
+   * cardHasTopic(card, 'Accessibility'); // true
+   */
+  function cardHasTopic(card, filterKeyword) {
+    const raw = card.dataset.projectKeywords || '';
+    if (raw === '') {
+      return false;
+    }
+    return raw.split(KEYWORD_DELIMITER).indexOf(filterKeyword) !== -1;
   }
 
 
@@ -378,7 +405,7 @@ const ProjectFilter = (function() {
    */
   function showResetButton() {
     if (elements.resetButton) {
-      elements.resetButton.style.display = 'flex';
+      elements.resetButton.hidden = false;
     }
   }
 
@@ -390,7 +417,7 @@ const ProjectFilter = (function() {
    */
   function hideResetButton() {
     if (elements.resetButton) {
-      elements.resetButton.style.display = 'none';
+      elements.resetButton.hidden = true;
     }
   }
 
@@ -433,20 +460,52 @@ const ProjectFilter = (function() {
 
   /**
    * Announce filter change to screen readers via live region.
-   * 
+   *
+   * On desktop, "Clear" appears in the heading row BEFORE the topic list, so
+   * a keyboard user who picked a topic far down the list would not otherwise
+   * learn that it exists; the announcement points to it. On mobile the
+   * button is not rendered (its sidebar is display: none), so it is omitted.
+   *
    * @private
    * @param {string} filterKeyword - The applied filter keyword
+   *
+   * @example
+   * // Desktop: "Filtered by Design. Showing 1 project. To show all
+   * //           projects, use Clear above the topic list."
    */
   function announceFilterChange(filterKeyword) {
     if (elements.liveRegion) {
       // Count visible cards after a brief delay for animation
       setTimeout(function() {
+        // The filter changed or was cleared while we waited; that change
+        // makes its own announcement, so don't overwrite it with this one.
+        if (activeFilter !== filterKeyword) {
+          return;
+        }
         const visibleCount = document.querySelectorAll('.project-card:not(.is-hidden)').length;
-        elements.liveRegion.textContent = 
-          'Filtered by ' + filterKeyword + '. Showing ' + visibleCount + ' project' + 
+        let message =
+          'Filtered by ' + filterKeyword + '. Showing ' + visibleCount + ' project' +
           (visibleCount === 1 ? '' : 's') + '.';
+        if (isResetButtonRendered()) {
+          message += ' To show all projects, use Clear above the topic list.';
+        }
+        elements.liveRegion.textContent = message;
       }, FADE_DURATION + 50);
     }
+  }
+
+
+  /**
+   * Whether the "Clear" button is shown and laid out (not hidden, and not
+   * inside a display: none container such as the sidebar on mobile).
+   *
+   * @private
+   * @returns {boolean} True if a user can see and reach the button
+   */
+  function isResetButtonRendered() {
+    return Boolean(elements.resetButton) &&
+           !elements.resetButton.hidden &&
+           elements.resetButton.getClientRects().length > 0;
   }
 
 

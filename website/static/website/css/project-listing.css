@@ -55,10 +55,19 @@
 .section-heading {
   color: var(--color-text-secondary);
   font-size: var(--font-size-xl);
+  line-height: 1.375rem;  /* 22px; matches .filter-heading (both rem, so the hairlines still meet at a larger browser font size) */
   font-weight: var(--font-weight-semibold);
   border-bottom: 1px solid var(--color-border);
   margin: var(--space-8) 0 var(--space-4) 0;
   padding-bottom: var(--space-2);
+}
+
+/* The link icon (base.css: 0.7em, vertical-align: middle) would otherwise
+   inherit the absolute 1.375rem (22px) line-height above; a 22px box on a 14px font,
+   middle-aligned, sits ~2px low and grows the line box, so the hairline
+   drops below .filter-head's. line-height: 1 keeps it inside the line. */
+.section-heading .header-anchor {
+  line-height: 1;
 }
 
 /* First section heading doesn't need as much top margin */
@@ -69,6 +78,16 @@
 
 /* =============================================================================
    FILTER SIDEBAR (Desktop)
+   -----------------------------------------------------------------------------
+   Direction A from the #1474 design review: plain right-aligned counts, a
+   tinted selected row with a left bar (not colour alone), and "Clear" in the
+   heading row beside "Topics". (The heading row is inside the scrolling nav,
+   so when the list overflows the sidebar, "Clear" scrolls away with it.)
+
+   Contrast on white (design-tokens.css values):
+     label  #212121 16.1:1   count / heading  #595959 7.0:1
+     Clear  #0d5a8c  7.4:1   selected text #104d7a on #e8f4fc 7.9:1
+     hover: label 14.8:1, count 6.4:1 on #f5f5f5
    ============================================================================= */
 
 .project-filter-sidebar {
@@ -77,18 +96,34 @@
   top: 80px;
   max-height: calc(100vh - 120px);
   overflow-y: auto;
-  padding-right: var(--space-3);
   align-self: flex-start;
+  /* Borrow 8px of the column gutter so the label text (5px padding + 3px
+     left bar) lines up with the h1's left edge. */
+  margin-left: -8px;
+}
+
+/* Heading row: "Topics" on the left, "Clear" on the right, with a hairline
+   that meets the "Active Projects" section heading's hairline. The 8px top
+   margin + 22px line + 8px padding matches .section-heading in the first
+   section. */
+.filter-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin: var(--space-2) var(--space-2) var(--space-3);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
 }
 
 .filter-heading {
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-semibold);
-  color: var(--color-text-primary);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  margin: 0 0 var(--space-3) 8px;
+  margin: 0;
   padding: 0;
+  font-size: 0.8125rem;  /* 13px */
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.375rem;  /* 22px */
+  color: var(--color-text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
 }
 
 
@@ -103,9 +138,7 @@
 }
 
 .filter-item {
-  /* margin-bottom: var(--space-1); */
-  margin: 4px;
-  margin-bottom: 6px;
+  margin: 0;
 }
 
 
@@ -115,16 +148,18 @@
 
 .filter-btn {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-2);
   width: 100%;
-  padding: var(--space-1) var(--space-1);
+  padding: 5px var(--space-2) 5px 5px;
   background-color: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--border-radius-sm);
-  color: var(--color-text-secondary);
+  border: 0;
+  border-left: 3px solid transparent;
+  border-radius: 0 var(--border-radius-sm) var(--border-radius-sm) 0;
+  color: var(--color-text-primary);
   font-family: var(--font-family-secondary);
   font-size: var(--font-size-sm);
+  line-height: 1.25rem;  /* 20px */
   text-align: left;
   cursor: pointer;
   transition: background-color var(--transition-fast),
@@ -132,85 +167,78 @@
               color var(--transition-fast);
 }
 
+.filter-name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .filter-btn:hover {
   background-color: var(--color-bg-surface);
-  color: var(--color-text-primary);
 }
 
-.filter-btn:focus {
+/* :focus-visible keeps the ring off after a mouse click. The inset offset
+   keeps the ring from being clipped by the sidebar's overflow scroller. */
+.filter-btn:focus-visible {
   outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: var(--focus-ring-offset);
+  outline-offset: -2px;
 }
 
-/* Active/pressed state */
+/* Selected: tint + left bar + medium weight, so state isn't colour-only.
+   #104d7a on #e8f4fc = 7.9:1. */
 .filter-btn[aria-pressed="true"] {
-  background-color: var(--color-primary);
-  border-color: var(--color-primary);
-  color: var(--color-text-on-dark);
+  background-color: var(--color-primary-light);
+  border-left-color: var(--color-primary);
+  color: var(--color-primary-hover);
   font-weight: var(--font-weight-medium);
-}
-
-.filter-btn[aria-pressed="true"]:hover {
-  background-color: var(--color-primary-hover);
-}
-
-.filter-btn[aria-pressed="true"] .filter-count {
-  background-color: rgba(255, 255, 255, 0.2);
-  color: var(--color-text-on-dark);
 }
 
 
 /* -----------------------------------------------------------------------------
-   Filter Count Badge
+   Filter Count
    ----------------------------------------------------------------------------- */
 
 .filter-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 24px;
-  height: 20px;
-  padding: 0 var(--space-2);
-  background-color: var(--color-bg-surface);
-  border-radius: var(--border-radius-full);
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-medium);
+  flex: none;
+  font-size: 0.8125rem;  /* 13px */
+  font-variant-numeric: tabular-nums;
+  text-align: right;
   color: var(--color-text-secondary);
+}
+
+.filter-btn[aria-pressed="true"] .filter-count {
+  color: var(--color-primary-hover);
 }
 
 
 /* -----------------------------------------------------------------------------
-   Reset Button
+   Reset ("Clear") Button - styled as a link in the heading row
    ----------------------------------------------------------------------------- */
 
 .filter-reset-btn {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  margin-top: var(--space-4);
-  padding: var(--space-2) var(--space-3);
-  background-color: transparent;
-  border: 1px solid var(--color-border);
-  border-radius: var(--border-radius-sm);
-  color: var(--color-text-secondary);
+  padding: 0 2px;
+  background: none;
+  border: 0;
+  border-radius: 3px;
+  color: var(--color-link);
   font-family: var(--font-family-secondary);
-  font-size: var(--font-size-xs);
+  font-size: 0.8125rem;  /* 13px */
+  font-weight: var(--font-weight-medium);
+  line-height: 1.375rem;  /* 22px */
+  text-decoration: underline;
   cursor: pointer;
-  transition: background-color var(--transition-fast),
-              border-color var(--transition-fast),
-              color var(--transition-fast);
+}
+
+.filter-reset-btn[hidden] {
+  display: none;
 }
 
 .filter-reset-btn:hover {
-  background-color: var(--color-bg-muted);
-  border-color: var(--color-border-strong);
-  color: var(--color-text-primary);
+  color: var(--color-link-hover);
 }
 
-.filter-reset-btn:focus {
+.filter-reset-btn:focus-visible {
   outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: var(--focus-ring-offset);
+  outline-offset: -2px;
 }
 
 
@@ -465,7 +493,7 @@
 
 /*
   Mobile-first: the row is a plain block by default so that .project-grid's
-  parent (.col-md-10) has a DEFINITE width and the grid's auto-fill resolves
+  parent (.col-md-9 .col-lg-10) has a DEFINITE width and the grid's auto-fill resolves
   to multiple columns. Only at >=992px — where the desktop filter sidebar
   appears — do we switch to flex to place the sidebar beside the content.
   (A flex parent gives the grid an indefinite width, which collapses auto-fill
@@ -476,10 +504,4 @@
     display: flex;
     flex-wrap: wrap;
   }
-}
-
-/* Keep sidebar column aligned to top */
-.project-filter-sidebar {
-  margin-top: 15px;
-  align-self: flex-start;
 }
