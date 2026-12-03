@@ -57,8 +57,12 @@ urlpatterns = [
     #Info on how to route root to website was found here http://stackoverflow.com/questions/7580220/django-urls-howto-map-root-to-app
     re_path(r'', include('website.urls')),
     # re_path(r'^admin/', admin.site.urls),
-    path("__debug__/", include("debug_toolbar.urls")),
 ] + static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+
+# django-debug-toolbar is a local development tool; see DEBUG_TOOLBAR_ENABLED in
+# settings.py. Its URLs are not mounted on the deployed sites.
+if settings.DEBUG_TOOLBAR_ENABLED:
+    urlpatterns += [path("__debug__/", include("debug_toolbar.urls"))]
 
 # serving media files only on debug mode
 if settings.DEBUG:

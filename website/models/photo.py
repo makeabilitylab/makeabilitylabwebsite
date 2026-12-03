@@ -1,5 +1,5 @@
 from django.db import models
-from django.utils.safestring import mark_safe
+from django.utils.html import format_html
 from image_cropping import ImageRatioField
 from website.utils.upload_validators import validate_image_upload
 
@@ -39,7 +39,9 @@ class Photo(models.Model):
 
     def admin_thumbnail(self):
         """Returns an HTML snippet to render the thumbnail image in the admin site"""
-        return mark_safe(f"<img src='{self.picture.url}' height='50'/>") 
+        if not self.picture:
+            return ""
+        return format_html('<img src="{}" height="50"/>', self.picture.url)
 
     admin_thumbnail.short_description = 'Thumbnail'
 

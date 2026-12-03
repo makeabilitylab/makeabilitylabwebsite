@@ -6,6 +6,7 @@ from django.core.exceptions import ValidationError
 
 from image_cropping import ImageRatioField
 from website.utils.upload_validators import validate_image_upload
+from website.utils.html_sanitize import sanitize_rich_text
 
 from datetime import date, datetime, timedelta
 from django.utils import timezone
@@ -170,6 +171,11 @@ class Project(models.Model):
         lab departure date, whichever is earlier.
         """
         _logger.debug("Running Project.save() method...")
+
+        # Both fields accept HTML and are output as markup (project page, API),
+        # so clean them against the allowlist in website/utils/html_sanitize.py.
+        self.summary = sanitize_rich_text(self.summary)
+        self.about = sanitize_rich_text(self.about)
 
         # Capture the slug as it currently stands in the DB *before* saving, so we
         # can detect a rename below and record the old slug as a redirecting alias

@@ -66,12 +66,6 @@ printf '{"git_sha": "%s", "built_at": "%s"}\n' "$GIT_SHA" "$BUILT_AT" > build-in
 cat build-info.json
 
 # Collect static files
-echo "****************** STEP 0/5: docker-entrypoint.sh ************************"
-echo "0. Printing environment variables visible to Django"
-echo "******************************************"
-python manage.py print_environment_vars
-
-# Collect static files
 echo "****************** STEP 1/5: docker-entrypoint.sh ************************"
 echo "1. Collecting static files"
 echo "******************************************"
@@ -162,6 +156,19 @@ echo "****************** STEP 4.10/5: docker-entrypoint.sh *********************
 echo "4.10 Running 'python manage.py setup_admin_groups' to create/refresh the Editors and Contributors admin groups (#1125)"
 echo "******************************************"
 python manage.py setup_admin_groups
+
+echo "****************** STEP 4.10a/5: docker-entrypoint.sh ************************"
+echo "4.10a Running 'python manage.py sanitize_rich_text_fields --dry-run' to report stored HTML in bio/about/description fields"
+echo "******************************************"
+# DRY RUN for now: it writes nothing and logs, per row that would change, the
+# model, pk, field and the NAMES of the tags/attributes cleaning would remove
+# (never content) to debug.log. Writes get enabled in a later release (drop
+# --dry-run) once that output has been reviewed on both -test and prod and the
+# allowlist in website/utils/html_sanitize.py widened if real content needs it.
+# New and edited rows are already cleaned by each model's save(), but rows
+# stored before that rule are NOT cleaned (and still render as stored) until
+# --dry-run is removed here. Removing it is a release-checklist item.
+python manage.py sanitize_rich_text_fields --dry-run || echo "sanitize_rich_text_fields failed; continuing startup"
 
 echo "****************** STEP 4.10b/5: docker-entrypoint.sh ************************"
 echo "4.10b Running 'python manage.py restandardize_artifact_filenames' to rename legacy talk/poster/pub files to the standardized scheme (#1401/#1404)"

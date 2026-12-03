@@ -6,6 +6,9 @@ from datetime import date # for date comparisons
 import re # for regular expressions
 import website.utils.timeutils as timeutils
 import website.utils.fileutils as ml_fileutils # for auto-counting PDF pages
+from django.utils.html import escape, format_html
+from django.utils.safestring import mark_safe
+from website.utils.html_sanitize import is_http_url
 
 class PubAwardType(models.TextChoices):
     BEST_ARTIFACT_AWARD = "Best Artifact Award"
@@ -46,6 +49,15 @@ class PubType(models.TextChoices):
 
 # This retrieves a Python logging instance (or creates it)
 _logger = logging.getLogger(__name__)
+
+def _html_link_or_text(url):
+    """Returns ``url`` as an HTML link if it is an http(s) address, else as
+    escaped text. Stored values (``doi`` is a free-text field) never reach an
+    ``href`` unchecked, so a ``javascript:`` value is shown, not linked."""
+    if is_http_url(url):
+        return format_html('<a href="{}">{}</a>', url, url)
+    return escape(url)
+
 
 class Publication(Artifact):
     UPLOAD_DIR = 'publications/'
@@ -203,15 +215,21 @@ class Publication(Artifact):
         return self.date and self.date > date.today()
 
     def get_citation_as_html(self):
-        """Returns a human readable citation as html"""
-        citation = ", ".join([author.get_citation_name(full_name=False) for author in self.authors.all()]) + " "
+        """Returns a human readable citation as HTML.
 
-        citation += f"({self.date.year}). "
-        citation += self.title + ". "
-        citation += f"<i>{self.get_formatted_forum_name()}</i>. "
+        Every stored value is HTML-escaped, so the result is safe to output as
+        markup (it is returned as a ``SafeString``). The official URL becomes a
+        link only when it is an http(s) address.
+        """
+        authors = ", ".join(author.get_citation_name(full_name=False) for author in self.authors.all())
+
+        citation = format_html(
+            "{} ({}). {}. <i>{}</i>. ",
+            authors, self.date.year, self.title, self.get_formatted_forum_name(),
+        )
 
         if self.official_url:
-            citation += f"<a href={self.official_url}>{self.official_url}</a>"
+            citation += _html_link_or_text(self.official_url)
 
         return citation
 
@@ -252,7 +270,27 @@ class Publication(Artifact):
 
 
     def get_citation_as_bibtex(self, newline="<br/>", use_hyperlinks=True):
-        """Returns bibtex citation as a string"""
+        """Returns the BibTeX citation as a string.
+
+        Two modes:
+
+        - ``use_hyperlinks=True`` (the default, used by the site's "Cite"
+          popover): the result is HTML. Every stored value is HTML-escaped, the
+          DOI and URL become links when they are http(s) addresses, and the
+          result is a ``SafeString``. ``newline`` is inserted as-is, so it must
+          be trusted markup such as ``<br/>``.
+        - ``use_hyperlinks=False`` (the admin ``.bib`` export and the API): the
+          result is plain text with the stored values untouched. Do not output
+          it as HTML.
+
+        Example:
+            pub.get_citation_as_bibtex()                                  # HTML
+            pub.get_citation_as_bibtex(newline="\n", use_hyperlinks=False) # .bib
+        """
+        # In HTML mode every stored value goes through esc(); in plain-text mode
+        # esc() leaves it alone so a .bib file never contains "&amp;".
+        esc = escape if use_hyperlinks else str
+
         bibtex = ""
 
         if self.pub_venue_type == PubType.JOURNAL or\
@@ -261,58 +299,57 @@ class Publication(Artifact):
         else:
             bibtex += "@inproceedings{"
 
-
-        bibtex += self.get_bibtex_id() + newline
+        bibtex += esc(self.get_bibtex_id()) + newline
 
         # start author block
         bibtex += " author={"
-        citation_names = [author.get_citation_name(full_name=True) for author in self.authors.all()]
+        citation_names = [esc(author.get_citation_name(full_name=True)) for author in self.authors.all()]
         bibtex += ' and '.join(citation_names)
         bibtex += "}," + newline
 
         # we (strangely) use triple braces here so that we can include literal { and } in the title
-        bibtex += f" title={{{self.title}}},{newline}"
-        bibtex += f" booktitle={{{self.book_title}}},{newline}"
-        bibtex += f" booktitleshort={{{self.get_formatted_forum_name()}}},{newline}"
+        bibtex += f" title={{{esc(self.title)}}},{newline}"
+        bibtex += f" booktitle={{{esc(self.book_title)}}},{newline}"
+        bibtex += f" booktitleshort={{{esc(self.get_formatted_forum_name())}}},{newline}"
 
         if self.series:
-            bibtex += " series = {" + self.series + "}," + newline
+            bibtex += " series = {" + esc(self.series) + "}," + newline
 
         bibtex += " year={{{}}},{}".format(self.date.year, newline)
 
         if self.isbn:
-            bibtex += " isbn={{{}}},{}".format(self.isbn, newline)
+            bibtex += " isbn={{{}}},{}".format(esc(self.isbn), newline)
 
         if self.location:
-            bibtex += " location={{{}}},{}".format(self.location, newline)
+            bibtex += " location={{{}}},{}".format(esc(self.location), newline)
 
         if self.page_num_start and self.page_num_end:
-            bibtex += " pages={{{}--{}}},{}".format(self.page_num_start, self.page_num_end, newline)
+            bibtex += " pages={{{}--{}}},{}".format(esc(self.page_num_start), esc(self.page_num_end), newline)
 
         if self.num_pages:
-            bibtex += " numpages={{{}}},{}".format(self.num_pages, newline)
+            bibtex += " numpages={{{}}},{}".format(esc(self.num_pages), newline)
 
         if self.doi:
             if use_hyperlinks:
-                bibtex += " doi={{<a href='{}'>{}</a>}},{}".format(self.doi, self.doi, newline)
+                bibtex += " doi={{{}}},{}".format(_html_link_or_text(self.doi), newline)
             else:
                 bibtex += " doi={{{}}},{}".format(self.doi, newline)
         elif self.official_url and "doi.org" in self.official_url:
             parts = self.official_url.split("doi.org/")
             if len(parts) > 1:
-                bibtex += " doi={{{}}},{}".format(parts[1], newline)
+                bibtex += " doi={{{}}},{}".format(esc(parts[1]), newline)
 
         if self.official_url:
             if use_hyperlinks:
-                bibtex += " url={{<a href='{}'>{}</a>}},{}".format(self.official_url, self.official_url, newline)
+                bibtex += " url={{{}}},{}".format(_html_link_or_text(self.official_url), newline)
             else:
                 bibtex += " url={{{}}},{}".format(self.official_url, newline)
 
         if self.acmid:
-            bibtex += " acmid={{{}}},{}".format(self.acmid, newline)
+            bibtex += " acmid={{{}}},{}".format(esc(self.acmid), newline)
 
         if self.publisher:
-            bibtex += " publisher={{{}}},{}".format(self.publisher, newline)
+            bibtex += " publisher={{{}}},{}".format(esc(self.publisher), newline)
 
         bibtex += "}"
-        return bibtex
+        return mark_safe(bibtex) if use_hyperlinks else bibtex
