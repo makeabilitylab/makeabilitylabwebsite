@@ -93,9 +93,22 @@ class ProjectListingFilterE2ETests(StaticLiveServerTestCase):
         project.project_umbrellas.add(*umbrellas)
         return project
 
-    def _open(self, width):
+    def _open(self, width, root_font_px=None):
+        """
+        Open /projects/ at ``width``. ``root_font_px`` stands in for a larger
+        browser default font size: it sets the root size from an init script,
+        before first layout. (Injecting a <style> after load raced: CI read
+        the root at 20px while a rem-sized heading still computed at 13px.)
+        """
         page = self._browser.new_page(
             viewport={"width": width, "height": 900}, reduced_motion="reduce")
+        if root_font_px is not None:
+            page.add_init_script(
+                "document.addEventListener('DOMContentLoaded', () => {"
+                "  const s = document.createElement('style');"
+                f"  s.textContent = 'html {{ font-size: {root_font_px}px !important; }}';"
+                "  document.head.appendChild(s);"
+                "});")
         page.goto(f"{self.live_server_url}{reverse('website:projects')}")
         page.wait_for_selector(".project-card")
         return page
@@ -208,10 +221,11 @@ class ProjectListingFilterE2ETests(StaticLiveServerTestCase):
         ratio to their font size instead of staying a fixed 20 px, and the
         two hairlines still meet (#1476 review, hard-coded px nit).
         """
-        page = self._open(1280)
+        page = self._open(1280, root_font_px=20)
         try:
-            page.add_style_tag(content="html { font-size: 20px !important; }")
             page.evaluate("document.fonts.ready")
+            self.assertEqual(page.evaluate(
+                "getComputedStyle(document.documentElement).fontSize"), "20px")
             btn = page.evaluate(
                 "(() => { const s = getComputedStyle("
                 "document.querySelector('.filter-btn'));"
