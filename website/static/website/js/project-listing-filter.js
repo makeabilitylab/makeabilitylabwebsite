@@ -477,6 +477,11 @@ const ProjectFilter = (function() {
     if (elements.liveRegion) {
       // Count visible cards after a brief delay for animation
       setTimeout(function() {
+        // The filter changed or was cleared while we waited; that change
+        // makes its own announcement, so don't overwrite it with this one.
+        if (activeFilter !== filterKeyword) {
+          return;
+        }
         const visibleCount = document.querySelectorAll('.project-card:not(.is-hidden)').length;
         let message =
           'Filtered by ' + filterKeyword + '. Showing ' + visibleCount + ' project' +

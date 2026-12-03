@@ -115,7 +115,8 @@ jobs:
 
   # Browser end-to-end tests (member-page "Load more"/"Load all", bio toggle,
   # section nav; hero carousel; Projects-page topic filter, #1474). Kept in a
-  # SEPARATE job from `test` so the fast unit/integration signal stays fast and isolated — a slow or flaky browser run doesn't muddy
+  # SEPARATE job from `test` so the fast unit/integration signal stays fast
+  # and isolated — a slow or flaky browser run doesn't muddy
   # "did the logic break?". Like `test`, this is report-only (it doesn't block
   # the push or the deploy). Playwright + its browser live in requirements-dev.txt
   # only, never in the production image.

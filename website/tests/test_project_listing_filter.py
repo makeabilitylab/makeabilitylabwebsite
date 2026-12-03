@@ -36,9 +36,11 @@ class KeywordDelimiterAgreementTests(SimpleTestCase):
     """The template, these tests and the JS all split topics on one delimiter."""
 
     def test_js_delimiter_matches(self):
-        match = re.search(r"const KEYWORD_DELIMITER = '([^']*)';", FILTER_JS.read_text())
+        # Either quote style, any spacing, optional semicolon.
+        match = re.search(r"""const\s+KEYWORD_DELIMITER\s*=\s*(['"`])(.*?)\1\s*;?""",
+                          FILTER_JS.read_text())
         self.assertIsNotNone(match, "KEYWORD_DELIMITER not found in project-listing-filter.js")
-        self.assertEqual(match.group(1), KEYWORD_DELIMITER)
+        self.assertEqual(match.group(2), KEYWORD_DELIMITER)
 
 
 class ProjectListingFilterMarkupTests(DatabaseTestCase):

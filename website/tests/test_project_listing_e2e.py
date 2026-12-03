@@ -239,6 +239,19 @@ class ProjectListingFilterE2ETests(StaticLiveServerTestCase):
                 "parseFloat(getComputedStyle("
                 "document.querySelector('.filter-heading')).fontSize)")
             self.assertAlmostEqual(heading_font, 13 * 20 / 16, delta=0.1)
+            # The count and "Clear" (hidden, but still styled) use the same
+            # 13px-at-16 size and must scale too.
+            for selector in (".filter-count", "#filter-reset-btn"):
+                size = page.evaluate(
+                    "sel => parseFloat(getComputedStyle("
+                    "document.querySelector(sel)).fontSize)", selector)
+                self.assertAlmostEqual(size, 13 * 20 / 16, delta=0.1,
+                                       msg=f"{selector} font-size {size}px")
+            clear_lh = page.evaluate(
+                "parseFloat(getComputedStyle("
+                "document.querySelector('#filter-reset-btn')).lineHeight)")
+            self.assertAlmostEqual(clear_lh, 22 * 20 / 16, delta=0.1,
+                                   msg=f"Clear line-height {clear_lh}px")
             delta = page.evaluate(
                 "document.querySelector('#active-projects-heading')"
                 ".getBoundingClientRect().bottom - "
@@ -278,14 +291,41 @@ class ProjectListingFilterE2ETests(StaticLiveServerTestCase):
         page = self._open(400)
         try:
             self._select_mobile_topic(page, "Design")
-            # The live region sits in the desktop sidebar, so read it directly
-            # even though that container is display: none here.
-            page.wait_for_function(
-                "document.getElementById('filter-live-region')"
-                ".textContent.trim() !== ''")
-            text = page.evaluate(
-                "document.getElementById('filter-live-region').textContent.trim()")
+            text = self._live_region_text(page)
             self.assertIn("Filtered by Design.", text)
             self.assertNotIn("Clear", text)
+        finally:
+            page.close()
+
+    def test_live_region_is_rendered_at_mobile_and_desktop_widths(self):
+        """
+        Screen readers ignore a live region inside a display: none ancestor,
+        so it must not live in the sidebar column that is hidden below 992px
+        (#1476 review 2, G1); otherwise mobile <select> changes go unannounced.
+        """
+        for width in (400, 1280):
+            page = self._open(width)
+            try:
+                rendered = page.eval_on_selector(
+                    "#filter-live-region",
+                    "el => el.checkVisibility() && el.getClientRects().length > 0")
+                self.assertTrue(rendered, f"live region not rendered at {width}px")
+            finally:
+                page.close()
+
+    def test_quick_clear_is_not_overwritten_by_stale_announcement(self):
+        """
+        The topic announcement is delayed ~550 ms for the fade. Clearing before
+        it fires must leave "Filter cleared", not "Filtered by Design"
+        (#1476 review 2, F4).
+        """
+        page = self._open(1280)
+        try:
+            page.click('.filter-btn[data-filter="Design"]')
+            page.click("#filter-reset-btn")
+            page.wait_for_timeout(900)
+            text = page.eval_on_selector("#filter-live-region",
+                                         "el => el.textContent.trim()")
+            self.assertTrue(text.startswith("Filter cleared."), text)
         finally:
             page.close()

@@ -91,6 +91,18 @@ document.addEventListener('DOMContentLoaded', function() {
     </div>
   </header>
 
+  <!--
+    Live region for filter announcements, used by both the desktop buttons and
+    the mobile <select>. It stays outside the sidebar column, which is
+    display: none below 992px; a live region inside a hidden ancestor is
+    never announced.
+  -->
+  <div id="filter-live-region"
+       class="sr-only"
+       aria-live="polite"
+       aria-atomic="true">
+  </div>
+
   <div class="row row-flex">
 
     <!-- ======================== Filter Sidebar ======================== -->
@@ -110,13 +122,6 @@ document.addEventListener('DOMContentLoaded', function() {
                   hidden>
             Clear
           </button>
-        </div>
-
-        <!-- Live region announces filter changes to screen readers -->
-        <div id="filter-live-region"
-             class="sr-only"
-             aria-live="polite"
-             aria-atomic="true">
         </div>
 
         <ul class="filter-list" role="list">
