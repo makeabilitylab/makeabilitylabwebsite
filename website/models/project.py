@@ -367,7 +367,7 @@ class Project(models.Model):
 
         # Use list comprehensions to create lists of active and inactive roles
         active_roles = [role for role in all_roles if role.end_date is None or role.end_date >= current_date]
-        if self.has_ended():
+        if self.has_ended(today=current_date):
             active_roles += [role for role in all_roles if role.end_date is not None and role.end_date >= self.end_date - buffer_days]
             # A role ending after today matches both rules; keep it once, in order.
             active_roles = list(dict.fromkeys(active_roles))
@@ -496,14 +496,20 @@ class Project(models.Model):
         """
         return self.get_most_recent_artifact() is not None
 
-    def has_ended(self):
+    def has_ended(self, today=None):
         """
         Returns true if the project has ended, i.e., its end_date is strictly in
         the past (a project is still active on its end date). This is the
         canonical rule; the projects listing and landing page querysets mirror
         it (pinned by tests/test_project_status.py).
+
+        :param today: the site-local date to compare against; defaults to
+            timezone.localdate(). Pass it when the caller has already read the
+            clock, so one call never mixes two dates across midnight.
         """
-        return self.end_date is not None and self.end_date < timezone.localdate()
+        if today is None:
+            today = timezone.localdate()
+        return self.end_date is not None and self.end_date < today
 
     def get_most_recent_artifact_date(self):
         """

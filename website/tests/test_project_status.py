@@ -132,3 +132,27 @@ class ProjectStatusConsistencyTests(DatabaseTestCase):
         leadership = project.get_project_leadership()
 
         self.assertEqual(leadership["active_student_leads"], [lead])
+
+    def test_leadership_reads_the_clock_once(self):
+        """A call that straddles local midnight uses one date throughout.
+
+        The first clock read is 23:59:59 on the end date (active); any later
+        read is 00:00:01 the next day (ended). If the ended check re-read the
+        clock, the 45-day buffer would apply and a PI who left 20 days before
+        the end date would be listed as current.
+        """
+        project = self.ends_today
+        departed_pi = ProjectRole.objects.create(
+            person=self.make_person(first_name="Departed", last_name="PI"),
+            project=project, start_date=project.end_date - timedelta(days=1000),
+            end_date=project.end_date - timedelta(days=20),
+            lead_project_role=LeadProjectRoleTypes.PI)
+        after_midnight = self.FROZEN_NOW + timedelta(seconds=2)
+        reads = iter([self.FROZEN_NOW])
+
+        with mock.patch("django.utils.timezone.now",
+                        side_effect=lambda: next(reads, after_midnight)):
+            leadership = project.get_project_leadership()
+
+        self.assertEqual(leadership["active_PIs"], [])
+        self.assertEqual(leadership["inactive_PIs"], [departed_pi])
