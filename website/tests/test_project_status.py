@@ -95,3 +95,25 @@ class ProjectStatusConsistencyTests(DatabaseTestCase):
         self.assertEqual(leadership["active_student_leads"], [student_lead])
         self.assertEqual(leadership["active_PIs"], [])
         self.assertEqual(leadership["inactive_PIs"], [departed_pi])
+
+    def test_leadership_buffer_applies_once_project_has_ended(self):
+        """The day after its end date a project has ended, so a PI who left
+        within the 45-day buffer before it is still listed as current; one who
+        left earlier is a former PI."""
+        project = self.ended
+        end = project.end_date
+        recent = ProjectRole.objects.create(
+            person=self.make_person(first_name="Recent", last_name="PI"),
+            project=project, start_date=end - timedelta(days=1000),
+            end_date=end - timedelta(days=10),
+            lead_project_role=LeadProjectRoleTypes.PI)
+        old = ProjectRole.objects.create(
+            person=self.make_person(first_name="Old", last_name="PI"),
+            project=project, start_date=end - timedelta(days=1000),
+            end_date=end - timedelta(days=60),
+            lead_project_role=LeadProjectRoleTypes.PI)
+
+        leadership = project.get_project_leadership()
+
+        self.assertEqual(leadership["active_PIs"], [recent])
+        self.assertEqual(leadership["inactive_PIs"], [old])
