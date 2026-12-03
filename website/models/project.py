@@ -344,7 +344,7 @@ class Project(models.Model):
             active Co-PIs, inactive Co-PIs, active student leads, inactive student leads, active postdoc leads, inactive postdoc leads,
             active research scientist leads, and inactive research scientist leads.
         """
-        current_date = timezone.now().date()
+        current_date = timezone.localdate()
 
         # Fetch all ProjectRole objects for the project at once
         # The .select_related('person') is a Django ORM method that can help optimize 
@@ -367,7 +367,7 @@ class Project(models.Model):
 
         # Use list comprehensions to create lists of active and inactive roles
         active_roles = [role for role in all_roles if role.end_date is None or role.end_date >= current_date]
-        if self.end_date is not None and self.end_date <= current_date:
+        if self.has_ended():
             active_roles += [role for role in all_roles if role.end_date is not None and role.end_date >= self.end_date - buffer_days]
 
         # Convert active_roles to a set for faster lookups

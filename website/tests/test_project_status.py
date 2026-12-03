@@ -22,6 +22,8 @@ from unittest import mock
 from django.urls import reverse
 from django.utils import timezone
 
+from website.models import ProjectRole
+from website.models.project_role import LeadProjectRoleTypes
 from website.tests.base import DatabaseTestCase
 
 
@@ -66,3 +68,30 @@ class ProjectStatusConsistencyTests(DatabaseTestCase):
         response = self.client.get(reverse("website:index"))
         shown_ids = {p.id for p in response.context["projects"]}
         self.assertEqual(shown_ids, {p.id for p in self.active})
+
+    def test_leadership_follows_has_ended_on_end_date(self):
+        """On its end date a project is active, so its leadership is too.
+
+        get_project_leadership() used to treat a project as ended once
+        ``end_date <= today`` (UTC). On the end date that listed a lead whose
+        role ends with the project twice, and showed a PI who left 10 days
+        earlier as a current PI, while the page chip said Active.
+        """
+        today = timezone.localdate()
+        project = self.ends_today
+        departed_pi = ProjectRole.objects.create(
+            person=self.make_person(first_name="Departed", last_name="PI"),
+            project=project, start_date=today - timedelta(days=1000),
+            end_date=today - timedelta(days=10),
+            lead_project_role=LeadProjectRoleTypes.PI)
+        student_lead = ProjectRole.objects.create(
+            person=self.make_person(first_name="Student", last_name="Lead"),
+            project=project, start_date=today - timedelta(days=500),
+            end_date=project.end_date,
+            lead_project_role=LeadProjectRoleTypes.STUDENT_LEAD)
+
+        leadership = project.get_project_leadership()
+
+        self.assertEqual(leadership["active_student_leads"], [student_lead])
+        self.assertEqual(leadership["active_PIs"], [])
+        self.assertEqual(leadership["inactive_PIs"], [departed_pi])
