@@ -53,6 +53,32 @@ class ViewProjectPeopleTests(DatabaseTestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn("/admin/login/", response["Location"])
 
+    def test_responses_are_not_cacheable(self):
+        """Both the anonymous login redirect and the staff page are marked
+        no-store. The redirect is only marked when never_cache wraps the staff
+        gate, not the other way round."""
+        self.client.logout()
+        anonymous = self.client.get(reverse("website:view_project_people"))
+        self.assertEqual(anonymous.status_code, 302)
+        self.client.force_login(self.staff)
+        staff = self.client.get(reverse("website:view_project_people"))
+        self.assertEqual(staff.status_code, 200)
+        for label, response in (("anonymous 302", anonymous), ("staff 200", staff)):
+            with self.subTest(response=label):
+                cache_control = response.get("Cache-Control", "")
+                self.assertIn("no-store", cache_control)
+                self.assertIn("private", cache_control)
+
+    def test_anonymous_is_redirected_for_every_method(self):
+        """The gate does not depend on the HTTP method."""
+        self.client.logout()
+        url = reverse("website:view_project_people")
+        for method in ("get", "head", "post", "options"):
+            with self.subTest(method=method):
+                response = getattr(self.client, method)(url)
+                self.assertEqual(response.status_code, 302)
+                self.assertIn("/admin/login/", response["Location"])
+
     def test_non_staff_user_is_sent_to_login(self):
         self.client.logout()
         user = get_user_model().objects.create_user(username="visitor", password="pw")

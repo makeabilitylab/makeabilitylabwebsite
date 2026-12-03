@@ -4,7 +4,7 @@ import website.utils.ml_utils as ml_utils
 from website.utils.metadata import absolute_url, render_jsonld
 from django.templatetags.static import static
 from django.shortcuts import render # for render https://docs.djangoproject.com/en/4.0/topics/http/shortcuts/#render
-from django.db.models import OuterRef, Subquery, F
+from django.db.models import OuterRef, Subquery, F, Q
 
 from django.db.models import Sum # for summing grant funding amounts
 from django.db.models.functions import Coalesce # for replacing None with 0 when summing grant funding amounts
@@ -131,19 +131,21 @@ def index(request):
 def get_landing_page_banners(max_num_banners=5):
     # Get favorite banners that should appear on the landing page. Order by recency.
     # The "?" allows us to randomize the order of banners added on the same day
-    # Exclude banners tied to a private project (#1300) so a hidden project
-    # isn't named (with a now-404 link) in the landing carousel. Banners with
-    # no project, or a visible project, are unaffected.
+    # Keep only banners with no project or a public one (#1300), so a hidden
+    # project isn't named (with a now-404 link) in the landing carousel. This is
+    # a positive filter on purpose: .exclude(project__is_visible=False) would
+    # keep a project whose is_visible is a legacy NULL.
     # displayable() leaves out a banner whose only media is a video still being
     # converted (#1468), which would otherwise be an empty slide.
+    public_or_no_project = Q(project__isnull=True) | Q(project__is_visible=True)
     fav_banners = list(Banner.objects.displayable().filter(favorite=True, landing_page=True)
-                       .exclude(project__is_visible=False).order_by('-date_added'))
+                       .filter(public_or_no_project).order_by('-date_added'))
     random.shuffle(fav_banners)
     banners = fav_banners[:max_num_banners]
     
     if len(banners) < max_num_banners:
         other_banners = list(Banner.objects.displayable().filter(landing_page=True)
-                        .exclude(project__is_visible=False)
+                        .filter(public_or_no_project)
                         .exclude(id__in=[b.id for b in banners]) # exclude banners in original list
                         .order_by('-date_added', '?')[:max_num_banners-len(banners)])
         random.shuffle(other_banners)

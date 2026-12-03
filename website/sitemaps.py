@@ -34,14 +34,29 @@ from django.urls import reverse
 from website.models import Project, Person, News, Publication, Award
 
 
-def _latest(model, field):
-    """Return the most recent non-null value of ``field`` across ``model``, or None."""
+def _latest(model, field, queryset=None):
+    """
+    Return the most recent non-null value of ``field`` across ``model`` (or
+    across ``queryset`` when given), or None.
+
+    Example: ``_latest(Project, "updated", Project.objects.filter(is_visible=True))``
+    """
+    if queryset is None:
+        queryset = model.objects.all()
     return (
-        model.objects.filter(**{f"{field}__isnull": False})
+        queryset.filter(**{f"{field}__isnull": False})
         .order_by(f"-{field}")
         .values_list(field, flat=True)
         .first()
     )
+
+
+def _visible_projects():
+    """
+    Publicly visible projects. The sitemap's dates come from these only, so
+    editing a private project never moves a public ``<lastmod>``.
+    """
+    return Project.objects.filter(is_visible=True)
 
 
 class StaticViewSitemap(Sitemap):
@@ -80,7 +95,7 @@ class StaticViewSitemap(Sitemap):
         if item == "website:publications":
             return _latest(Publication, "date")
         if item == "website:projects":
-            return _latest(Project, "updated")
+            return _latest(Project, "updated", _visible_projects())
         if item == "website:awards":
             return _latest(Award, "date")
         if item == "website:news_listing":
@@ -91,7 +106,7 @@ class StaticViewSitemap(Sitemap):
             candidates = [
                 _latest(News, "date"),
                 _latest(Publication, "date"),
-                _latest(Project, "updated"),
+                _latest(Project, "updated", _visible_projects()),
             ]
             candidates = [c for c in candidates if c is not None]
             return max(candidates) if candidates else None

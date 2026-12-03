@@ -8,7 +8,10 @@ the relations the serializers touch, per the repo's N+1 notes.
 
 Visibility: projects are gated to ``is_visible=True`` (so unpublished projects
 404), and the people list is scoped to actual lab members (people with at least
-one Position), not every co-author in the database.
+one Position), not every co-author in the database. The same project rule covers
+the ``projects`` nested in publications and grants (see
+``serializers.VisibleProjectsListSerializer``) and the ``?project=`` filter, which
+treats a non-public project's slug exactly like an unknown one.
 """
 
 from rest_framework.decorators import action
@@ -91,7 +94,7 @@ class PublicationViewSet(ReadOnlyModelViewSet):
     """Publications, newest first.
 
     Filters (all optional, combinable):
-      * ``?project=<short_name>`` -- pubs attached to a project.
+      * ``?project=<short_name>`` -- pubs attached to a publicly visible project.
       * ``?author=<url_name>``    -- pubs by a person.
       * ``?year=<yyyy>``          -- pubs in a calendar year.
       * ``?type=<venue>``         -- by ``pub_venue_type`` (e.g. Conference).
@@ -114,7 +117,11 @@ class PublicationViewSet(ReadOnlyModelViewSet):
 
         project = params.get("project")
         if project:
-            qs = qs.filter(projects__short_name__iexact=project)
+            # Both conditions in ONE filter() so they apply to the same project
+            # row; chained calls on the M2M could match the slug on a hidden
+            # project and the visibility on another, visible one.
+            qs = qs.filter(projects__short_name__iexact=project,
+                           projects__is_visible=True)
 
         author = params.get("author")
         if author:
@@ -155,7 +162,8 @@ class PersonViewSet(ReadOnlyModelViewSet):
 class GrantViewSet(ReadOnlyModelViewSet):
     """Funding grants, newest first.
 
-    Filters: ``?project=<short_name>``, ``?sponsor=<sponsor short_name>``.
+    Filters: ``?project=<short_name>`` (publicly visible projects only),
+    ``?sponsor=<sponsor short_name>``.
     """
 
     serializer_class = GrantSerializer
@@ -165,7 +173,11 @@ class GrantViewSet(ReadOnlyModelViewSet):
         qs = Grant.objects.select_related("sponsor").prefetch_related("projects")
         project = self.request.query_params.get("project")
         if project:
-            qs = qs.filter(projects__short_name__iexact=project)
+            # Both conditions in ONE filter() so they apply to the same project
+            # row; chained calls on the M2M could match the slug on a hidden
+            # project and the visibility on another, visible one.
+            qs = qs.filter(projects__short_name__iexact=project,
+                           projects__is_visible=True)
         sponsor = self.request.query_params.get("sponsor")
         if sponsor:
             qs = qs.filter(sponsor__short_name__iexact=sponsor)

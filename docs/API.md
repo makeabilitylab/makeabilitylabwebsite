@@ -44,6 +44,9 @@ Default order: **newest first** (`-date`). Optional, combinable filters:
 | `type`      | `?type=Conference`     | By venue type (`Conference`, `Journal`, `Poster`, …). |
 | `ordering`  | `?ordering=title`      | One of `date`, `-date`, `title`, `-title`. |
 
+Nested `projects` and the `?project=` filter cover publicly visible projects
+only, the same rule as `/projects/`.
+
 `GET /api/v1/publications/<id>/` adds a formatted `citation_html` and raw
 `bibtex`, plus `book_title`, `publisher`, `isbn`, `num_pages`, `peer_reviewed`.
 
@@ -105,7 +108,9 @@ Detail and sub-resources are keyed by `short_name`:
 
 Filters: `?project=<short_name>`, `?sponsor=<sponsor short_name>`. Each grant
 includes its `sponsor`, `grant_id`, `grant_url`, and the `projects` it funds.
-Funding amounts are intentionally **not** exposed by the API.
+Funding amounts are intentionally **not** exposed by the API. Nested `projects`
+and the `?project=` filter cover publicly visible projects only, the same rule
+as `/projects/`.
 
 > **Note:** `grant_id` is the *sponsor's* award ID (e.g. the NSF award number),
 > which is already public. UW's own tracking codes — `uw_grant_id` (the Workday

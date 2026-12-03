@@ -53,6 +53,8 @@ class ProjectAliasRedirectViewTests(DatabaseTestCase):
         resp = self.client.get("/project/mapoutloud/")
         self.assertRedirects(resp, "/project/geovisally/",
                              status_code=301, target_status_code=200)
+        # A public project's redirect stays permanent and cacheable.
+        self.assertNotIn("no-store", resp.get("Cache-Control", ""))
 
     def test_unknown_slug_still_404s(self):
         resp = self.client.get("/project/doesnotexistanywhere/")
@@ -77,16 +79,40 @@ class ProjectAliasRedirectViewTests(DatabaseTestCase):
         self.assertRedirects(resp_baz, "/project/foo/",
                              status_code=301, target_status_code=200)
 
-    def test_alias_to_private_project_redirects_then_404s_for_anon(self):
-        """Resolution still honors visibility: the redirect lands, but a private
-        target 404s for anonymous visitors (#1300)."""
+    def test_alias_to_private_project_404s_for_anon(self):
+        """A retired slug of a private project 404s for anonymous visitors, like
+        an unknown slug, without naming the current slug (#1300)."""
         project = self.make_project(name="Secret", short_name="secretnow", is_visible=False)
         ProjectAlias.objects.create(slug="secretold", project=project)
 
         resp = self.client.get("/project/secretold/")
-        self.assertEqual(resp.status_code, 301)
-        self.assertEqual(resp["Location"], "/project/secretnow/")
-        self.assertEqual(self.client.get("/project/secretnow/").status_code, 404)
+        self.assertEqual(resp.status_code, 404)
+        self.assertNotIn("Location", resp)
+        self.assertNotIn("secretnow", resp.content.decode().lower())
+
+    def test_alias_to_private_project_redirects_for_staff(self):
+        """Staff can preview a private project, so its old slug still redirects."""
+        from django.contrib.auth.models import User
+        project = self.make_project(name="Secret", short_name="secretnow", is_visible=False)
+        ProjectAlias.objects.create(slug="secretold", project=project)
+        self.client.force_login(
+            User.objects.create_user(username="staff", password="pw", is_staff=True))
+
+        resp = self.client.get("/project/secretold/")
+        # Temporary and uncacheable (unlike a public project's 301), so the
+        # browser can't replay it after the staff member logs out.
+        self.assertRedirects(resp, "/project/secretnow/",
+                             status_code=302, target_status_code=200)
+        self.assertIn("no-store", resp["Cache-Control"])
+
+    def test_alias_to_null_visibility_project_404s_for_anon(self):
+        project = self.make_project(name="Legacy", short_name="legacynow")
+        Project.objects.filter(pk=project.pk).update(is_visible=None)
+        ProjectAlias.objects.create(slug="legacyold", project=project)
+
+        resp = self.client.get("/project/legacyold/")
+        self.assertEqual(resp.status_code, 404)
+        self.assertNotIn("legacynow", resp.content.decode().lower())
 
 
 class SlugNamespaceUniquenessTests(DatabaseTestCase):
