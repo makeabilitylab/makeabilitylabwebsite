@@ -97,16 +97,13 @@ def _read_build_info():
     }
 
 
-def version(request, format=None):
+def version(request):
     """
     GET /version/ (and /version.json) -> JSON build/version info.
 
     Unauthenticated and free of sensitive data. Sets ``Cache-Control: no-store``
     so Apache or any intermediary can't serve a stale version string -- the whole
     point is to read the *current* deployed build.
-
-    ``format`` is accepted (and ignored) so the DRF ``format_suffix_patterns``
-    wrapper applied in ``website/urls.py`` doesn't choke on the suffixed route.
     """
     build_info = _read_build_info()
     backup = get_backup_status()

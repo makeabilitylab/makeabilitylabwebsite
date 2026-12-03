@@ -64,3 +64,29 @@ class Custom404PreviewRouteTests(DatabaseTestCase):
         with self.assertRaises(NoReverseMatch):
             reverse("website:custom_404_preview")
         self.assertEqual(self.client.get("/404-preview/").status_code, 404)
+
+
+class DotSuffixPathTests(DatabaseTestCase):
+    """Site pages take no ``.<format>`` suffix: a dotted path is a plain 404.
+
+    website/urls.py used to wrap its patterns in DRF's format_suffix_patterns,
+    which added a ``.<ext>`` variant of every page (``/`` became ``/.env``) and
+    passed ``format=`` to views that do not accept it, so scanners probing
+    ``/.env`` got a 500. The API keeps its own suffix support.
+    """
+
+    def test_dotted_paths_are_404(self):
+        for path in ("/.env", "/.netrc", "/.bashrc", "/people.json", "/publications.x",
+                     "/projects.json", "/news.json"):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).status_code, 404)
+
+    def test_version_json_and_the_api_still_answer(self):
+        self.assertEqual(self.client.get("/version.json").status_code, 200)
+        self.assertEqual(self.client.get("/version/").status_code, 200)
+        for path in ("/api/v1/", "/api/v1/publications/", "/api/v1/publications.json",
+                     "/api/v1/publications/?format=json"):
+            with self.subTest(path=path):
+                resp = self.client.get(path)
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp["Content-Type"], "application/json")

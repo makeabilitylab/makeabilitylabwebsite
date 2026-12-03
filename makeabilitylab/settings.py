@@ -14,6 +14,7 @@ A few things:
 
 import importlib.util # for the optional django-axes wiring
 import os
+import re # for _HOSTNAME_RE
 import tempfile # for the log-rotation lock-file dir, see _file_log_handler
 import configparser
 from configparser import ConfigParser
@@ -27,7 +28,6 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # of the django project.
 config = ConfigParser()
 
-OS_ENVIRONMENT = os.environ
 config_file = os.path.join(BASE_DIR, 'config.ini')
 # ConfigParser.read() silently skips a file that is missing, is a directory, or
 # is not readable by this process, and returns the list of files it did parse.
@@ -174,22 +174,43 @@ def parse_allowed_hosts(value, django_env):
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = read_server_setting(config, 'SECRET_KEY', DJANGO_ENV, _PUBLIC_DEV_SECRET_KEY)
 
-# SECURITY WARNING: don't run with debug turned on in production!
-# we will default to True if not overriden in the config file
-# this is to support localdev
-if os.environ.get('DJANGO_ENV') == 'PROD':
-    DEBUG = False
-    DEBUG_SET = "Debug set to False because we're on production"
-elif config.has_option('Django', 'DEBUG'):
-    DEBUG = config.getboolean('Django', 'DEBUG')
-    DEBUG_SET = f"DEBUG was set by {CONFIG_FILE} file"
-elif os.environ.get('DJANGO_ENV') == 'DEBUG':
-    DEBUG = True
-    DEBUG_SET = f"DEBUG set by DJANGO_ENV variable, which is DJANGO_ENV={DJANGO_ENV}"
-else:
-    DEBUG = False
-    # DEBUG_SET = "Debug set to True because we appear not to be on production or using an .ini file"
-    DEBUG_SET = "Debug set to False as a default (appear not to be on production or using an .ini file)"
+def resolve_debug(config, django_env):
+    """Decide ``DEBUG``; returns ``(debug, reason)``.
+
+    DEBUG is always off on the deployed sites (``DJANGO_ENV`` of PROD or TEST),
+    whatever config.ini says: with it on, any error page shows source code,
+    settings and SQL to whoever triggered it, and the -test site is as public
+    as production. Tracebacks from the servers are in ``debug.log``.
+
+    Off-server the order is: config.ini ``[Django] DEBUG`` if present, then
+    ``DJANGO_ENV=DEBUG`` (True), then False. The config value accepts the same
+    spellings as ``ConfigParser.getboolean`` (true/false, yes/no, on/off, 1/0)
+    but is read through ``safe_config_get`` and, if it is not a boolean, raises
+    without quoting it.
+
+    Raises:
+        ImproperlyConfigured: off-server, when ``[Django] DEBUG`` is not a boolean.
+
+    Example:
+        >>> resolve_debug(ConfigParser(), 'TEST')[0]
+        False
+    """
+    if django_env in ('PROD', 'TEST'):
+        return False, f"DEBUG is always False on the deployed sites (DJANGO_ENV={django_env})"
+    if config.has_option('Django', 'DEBUG'):
+        raw = safe_config_get(config, 'Django', 'DEBUG')
+        if raw.lower() not in ConfigParser.BOOLEAN_STATES:
+            raise ImproperlyConfigured(
+                "config.ini [Django] DEBUG is not a boolean (use True or False); "
+                "the value is deliberately not shown."
+            )
+        return ConfigParser.BOOLEAN_STATES[raw.lower()], f"DEBUG was set by {CONFIG_FILE} file"
+    if django_env == 'DEBUG':
+        return True, f"DEBUG set by DJANGO_ENV variable, which is DJANGO_ENV={django_env}"
+    return False, "Debug set to False as a default (appear not to be on production or using an .ini file)"
+
+
+DEBUG, DEBUG_SET = resolve_debug(config, DJANGO_ENV)
 
 print(f"DJANGO_ENV: {DJANGO_ENV}")
 print(f"DEBUG_SET: {DEBUG_SET}")
@@ -227,9 +248,21 @@ if DJANGO_ENV in ('PROD', 'TEST'):
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
 
+    # The "__Host-" prefix makes browsers accept these cookies only from this
+    # exact hostname, over HTTPS, with no Domain attribute. Without it, any
+    # other site under cs.washington.edu could set a cookie for the whole
+    # domain that our site would then read as its own session or CSRF token.
+    # (Renaming the cookies signs everyone out once.) Needs the Secure flag
+    # above, so it is gated the same way.
+    SESSION_COOKIE_NAME = '__Host-sessionid'
+    CSRF_COOKIE_NAME = '__Host-csrftoken'
+
+    # Admin sessions end after a day (Django's default is two weeks).
+    SESSION_COOKIE_AGE = 24 * 60 * 60
+
 # Makeability Lab Global Variables, including Makeability Lab version
 ML_WEBSITE_VERSION = "2.36.0" # Keep this updated with each release and also change the short description below
-ML_WEBSITE_VERSION_DESCRIPTION = "Banner videos of any size up to 250 MB and 60 seconds are converted on the server to a web-ready MP4 of 10 MB or less, and the hero carousel loads only the video it is showing (none for visitors who prefer reduced motion)."
+ML_WEBSITE_VERSION_DESCRIPTION = "Editor-entered text (bios, project descriptions, awards, banners) is now cleaned to a fixed set of formatting tags. Everyone is logged out once and sessions last 24 hours. The Users list shows Active, Superuser, Groups and Last login."
 DATE_MAKEABILITYLAB_FORMED = datetime.date(2012, 1, 1)  # Date Makeability Lab was formed
 MAX_BANNERS = 7 # Maximum number of banners on a page
 
@@ -246,7 +279,56 @@ DEFAULT_AUTO_FIELD = 'django.db.models.AutoField'
 # With the upgrade to Django 4.1.2, we now need to specify trusted origins
 # See: https://docs.djangoproject.com/en/4.0/ref/settings/#csrf-trusted-origins
 # See also: https://stackoverflow.com/a/70326426
-CSRF_TRUSTED_ORIGINS = ['https://*.cs.washington.edu']
+#
+# Only this site's own hostnames are trusted, taken from ALLOWED_HOSTS. (This
+# used to be every site under cs.washington.edu, which let any of them submit
+# forms to our admin on a signed-in editor's behalf.) Off-server the list is
+# empty: a same-origin request needs no entry.
+# One ALLOWED_HOSTS entry that can become a trusted origin: an optional leading
+# dot (Django's "this domain and its subdomains"), dot-separated labels of
+# letters, digits and inner hyphens, and an optional port. Matched against the
+# lowercased entry.
+_HOST_LABEL = r'[a-z0-9](?:[a-z0-9-]*[a-z0-9])?'
+_HOSTNAME_RE = re.compile(rf'\.?{_HOST_LABEL}(?:\.{_HOST_LABEL})*(?::[0-9]{{1,5}})?')
+
+
+def csrf_trusted_origins(allowed_hosts, django_env):
+    """Return the ``https://`` origin for each real hostname in ``allowed_hosts``.
+
+    Hostnames are lowercased (browsers send a lowercase ``Origin`` and Django
+    compares it case-sensitively). Only hostname-shaped entries are used (see
+    ``_HOSTNAME_RE``): ``'*'``, a bare ``'.'``, typos such as ``'..example.org'``
+    and IPv6 literals are skipped, so they can neither produce a malformed
+    origin nor hide the warning below. A leading-dot entry becomes the
+    matching wildcard origin.
+
+    On PROD/TEST an empty result prints a WARNING (it does not raise). Admin
+    form posts then still work only while the proxy sends X-Forwarded-Proto,
+    because Django's same-origin check needs the request to look like https.
+
+    Example:
+        >>> csrf_trusted_origins(['a.example.edu', '.Example.org', '*'], 'PROD')
+        ['https://a.example.edu', 'https://example.org', 'https://*.example.org']
+    """
+    if django_env not in ('PROD', 'TEST'):
+        return []
+    origins = []
+    for host in allowed_hosts:
+        host = host.lower()
+        if not _HOSTNAME_RE.fullmatch(host):
+            continue
+        if host.startswith('.'):
+            origins += [f"https://{host[1:]}", f"https://*{host}"]
+        else:
+            origins.append(f"https://{host}")
+    if not origins:
+        print("WARNING: CSRF_TRUSTED_ORIGINS is empty because ALLOWED_HOSTS lists no real "
+              "hostname, so admin form posts rely on the proxy's X-Forwarded-Proto header. "
+              "List this site's hostname in config.ini [Django] ALLOWED_HOSTS.")
+    return origins
+
+
+CSRF_TRUSTED_ORIGINS = csrf_trusted_origins(ALLOWED_HOSTS, DJANGO_ENV)
 
 # See: https://docs.djangoproject.com/en/2.0/topics/logging/
 # https://lincolnloop.com/blog/django-logging-right-way/
@@ -568,10 +650,7 @@ INSTALLED_APPS = [
     'sortedm2m_filter_horizontal_widget', 
     'rest_framework',
 
-    # Adding django-debug-toolbar, which is recommended by Django
-    # https://docs.djangoproject.com/en/4.2/topics/performance/#performance-benchmarking
-    # https://django-debug-toolbar.readthedocs.io/en/latest/installation.html
-    "debug_toolbar",
+    # django-debug-toolbar is appended below, off-server only.
 
     # django-axes ("axes") is appended below, only when the package is importable.
 ]
@@ -647,8 +726,21 @@ AXES_LOCKOUT_TEMPLATE = 'admin/login_locked_out.html'
 # it out is the deliberate choice explained above, so silence that one check.
 SILENCED_SYSTEM_CHECKS = ['axes.W006']
 
-# JEF: Added 9/22/2023
-# The Debug Toolbar is shown only if your IP address is listed in Django’s INTERNAL_IPS setting.
+# django-debug-toolbar (https://django-debug-toolbar.readthedocs.io/) is a local
+# development tool: it is loaded only when DEBUG is on, off-server, and only if
+# it is installed, so any other combination (including a misspelled DJANGO_ENV)
+# leaves it out. It is never part of the deployed sites, where its panels would
+# expose SQL, settings and request data. makeabilitylab/urls.py mounts
+# /__debug__/ on the same condition.
+DEBUG_TOOLBAR_ENABLED = (
+    DEBUG
+    and DJANGO_ENV not in ('PROD', 'TEST')
+    and importlib.util.find_spec('debug_toolbar') is not None
+)
+if DEBUG_TOOLBAR_ENABLED:
+    INSTALLED_APPS.append('debug_toolbar')
+
+# The Debug Toolbar is shown only if your IP address is listed in INTERNAL_IPS.
 INTERNAL_IPS = [
     "127.0.0.1",
 ]
@@ -657,18 +749,13 @@ if DEBUG:
     # This code is from: https://django-debug-toolbar.readthedocs.io/en/stable/installation.html#configure-internal-ips
     import socket  # only if you haven't already imported this
     hostname, _, ips = socket.gethostbyname_ex(socket.gethostname())
-
-    # I added 128.208.5.106, which is the current ip for the makeabilitylab-test server
-    INTERNAL_IPS = [ip[: ip.rfind(".")] + ".1" for ip in ips] + ["127.0.0.1", "10.0.2.2", "128.208.5.106"]
+    INTERNAL_IPS = [ip[: ip.rfind(".")] + ".1" for ip in ips] + ["127.0.0.1", "10.0.2.2"]
 
 MIDDLEWARE = [
     # 'website.middleware.RenderTimingMiddleware', # couldn't get this work, see file for details
 
-    # JEF (9/22/2023) The order of MIDDLEWARE is important. You should include the Debug Toolbar middleware as 
-    # early as possible in the list. However, it must come after any other middleware that 
-    # encodes the response’s content, such as GZipMiddleware.
-    # See: https://django-debug-toolbar.readthedocs.io/en/latest/installation.html
-    'debug_toolbar.middleware.DebugToolbarMiddleware',
+    # (The Debug Toolbar middleware is inserted at the front of this list
+    # below, when DEBUG_TOOLBAR_ENABLED.)
 
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
@@ -682,6 +769,10 @@ MIDDLEWARE = [
     # already-public data -- see website/api/middleware.py.
     'website.api.middleware.ApiCorsMiddleware',
 ]
+
+if DEBUG_TOOLBAR_ENABLED:
+    # As early as possible, per the toolbar's installation notes.
+    MIDDLEWARE.insert(0, 'debug_toolbar.middleware.DebugToolbarMiddleware')
 if AXES_INSTALLED:
     # django-axes: turns a locked-out login into the 429 response. Kept last so
     # it sees the final result of authentication.
