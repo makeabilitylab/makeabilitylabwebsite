@@ -753,7 +753,8 @@
   white-space: nowrap;
 }
 
-/* Active = green; Past projects keep the neutral grey chip. */
+/* The status chip uses the same green for Active and Past (the class is not
+   conditional); only its text differs. */
 .project-chip--status {
   background: var(--color-status-active-bg);
   color: var(--color-status-active-text);

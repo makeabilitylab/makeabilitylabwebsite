@@ -84,19 +84,25 @@ THUMBNAIL NOTES:
     </h3>
     
     <p class="project-date-range">
-      {{ project.start_date.year }}
       {% comment %}
       Cards show "Present" for every Active project, even one with a future end
       date; an ended project shows its end year, and one that is Past by
       inactivity shows its last-activity year (#1473). See get_card_end_date().
+      With no start_date there is no range: show the end year alone if there is
+      one, and nothing otherwise (no stray leading dash).
       {% endcomment %}
       {% with display_end=project.get_card_end_date %}
-        {% if display_end %}
-          {% if project.start_date.year != display_end.year %}
-          – {{ display_end.year }}
+        {% if project.start_date %}
+          {{ project.start_date.year }}
+          {% if display_end %}
+            {% if project.start_date.year != display_end.year %}
+            – {{ display_end.year }}
+            {% endif %}
+          {% else %}
+            – Present
           {% endif %}
-        {% else %}
-          – Present
+        {% elif display_end %}
+          {{ display_end.year }}
         {% endif %}
       {% endwith %}
     </p>

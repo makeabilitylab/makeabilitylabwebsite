@@ -641,3 +641,138 @@ class InactivitySettingTests(SimpleTestCase):
     def test_turned_on(self):
         for value in ("true", "TRUE", "1", " yes ", "on"):
             self.assertIs(self.load(value), True, value)
+
+
+class FormerLeadHeadingTests(FrozenClockTestCase):
+    """The "Former" prefix on departed-lead headings is dropped only when the
+    project's explicit end date has passed (#1245), not when it is Past only by
+    inactivity, where it is the one word telling current and departed leads
+    apart (maintainer decision on review 1's G4)."""
+
+    def _project_with_departed_lead(self, short_name, **kwargs):
+        project = self.make_project(name=short_name.title(), short_name=short_name,
+                                    is_visible=True, **kwargs)
+        ProjectRole.objects.create(
+            person=self.make_person(first_name="Pat", last_name=short_name.title()),
+            project=project, start_date=_days_ago(5 * 365),
+            lead_project_role=LeadProjectRoleTypes.PI)
+        ProjectRole.objects.create(
+            person=self.make_person(first_name="Sam", last_name=short_name.title()),
+            project=project, start_date=_days_ago(5 * 365), end_date=_days_ago(3 * 365),
+            lead_project_role=LeadProjectRoleTypes.STUDENT_LEAD)
+        return project
+
+    def _student_heading(self, short_name):
+        html = self.client.get(reverse("website:project", args=[short_name])).content.decode()
+        match = re.search(r'project-sidebar-header">\s*([^<]*?Student Lead)\s*<', html)
+        self.assertIsNotNone(match, "no departed student-lead heading rendered")
+        return match.group(1)
+
+    def test_dormant_project_keeps_former(self):
+        project = self._project_with_departed_lead("dormant", start_date=_days_ago(5 * 365))
+        self.assertTrue(Project.objects.get(pk=project.pk).is_past_by_inactivity())
+        self.assertEqual(self._student_heading("dormant"), "Former Student Lead")
+
+    def test_ended_project_drops_former(self):
+        self._project_with_departed_lead("ended", start_date=_days_ago(5 * 365),
+                                         end_date=_days_ago(30))
+        self.assertEqual(self._student_heading("ended"), "Student Lead")
+
+    def test_active_project_keeps_former(self):
+        project = self._project_with_departed_lead("live", start_date=_days_ago(RECENT))
+        self.assertFalse(Project.objects.get(pk=project.pk).is_past())
+        self.assertEqual(self._student_heading("live"), "Former Student Lead")
+
+
+class ReviewTwoPins(FrozenClockTestCase):
+    """Pins from review 2: member-page de-duplication, the activity check's
+    scope filters, and single clock reads where a decision has no end date."""
+
+    def _ticking(self):
+        today = timezone.localdate()
+        return mock.patch("django.utils.timezone.localdate",
+                          side_effect=[today] + [today + timedelta(days=1)] * 50)
+
+    def test_member_with_several_roles_on_one_project_gets_one_card(self):
+        from website.views.member import get_member_projects
+
+        person = self.make_person()
+        project = self.make_project(name="One", is_visible=True, start_date=_days_ago(RECENT))
+        for i in range(3):
+            ProjectRole.objects.create(person=person, project=project,
+                                       start_date=_days_ago(RECENT - i))
+        self.assertEqual([p.pk for p in get_member_projects(person)], [project.pk])
+
+    def test_activity_check_skips_keep_active_with_no_signal(self):
+        from website.admin.data_health.registry import get_check
+
+        self.make_project(name="Pinned Empty", is_visible=True, keep_active=True)
+        self.assertEqual(get_check("project-activity").get_rows(), [])
+
+    def test_activity_check_lists_only_projects_shown_on_the_site(self):
+        from website.admin.data_health.registry import get_check
+
+        listed = self.make_project(name="Listed", is_visible=True, start_date=_days_ago(5 * 365))
+        self.make_project(name="Unlisted", is_visible=False, start_date=_days_ago(5 * 365))
+        self.assertEqual([r["id"] for r in get_check("project-activity").get_rows()], [listed.id])
+
+    def test_inactive_queryset_takes_today(self):
+        project = self.make_project(name="At Cutoff", is_visible=True, start_date=_days_ago(365))
+        today = timezone.localdate()
+        self.assertFalse(Project.objects.inactive(today=today).filter(pk=project.pk).exists())
+        self.assertTrue(Project.objects.inactive(today=today + timedelta(days=1))
+                        .filter(pk=project.pk).exists())
+
+    def test_is_past_by_inactivity_takes_today(self):
+        project = Project.objects.get(pk=self.make_project(
+            name="At Cutoff", is_visible=True, start_date=_days_ago(365)).pk)
+        today = timezone.localdate()
+        self.assertFalse(project.is_past_by_inactivity(today=today))
+        self.assertTrue(project.is_past_by_inactivity(today=today + timedelta(days=1)))
+
+    def test_admin_status_reads_the_clock_once_without_end_date(self):
+        from website.admin.admin_site import ml_admin_site
+        from website.admin.project_admin import ProjectAdmin
+
+        project = self.make_project(name="At Cutoff", is_visible=True, start_date=_days_ago(365))
+        with self._ticking():
+            self.assertEqual(ProjectAdmin(Project, ml_admin_site).status(project), "Active")
+
+    def test_people_payload_reads_the_clock_once(self):
+        from website.views.view_project_people import _build_projects_payload
+
+        project = self.make_project(name="At Cutoff", is_visible=True, start_date=_days_ago(365))
+        with self._ticking():
+            payload = {p["id"]: p["is_active"] for p in _build_projects_payload()}
+        self.assertEqual(payload, {project.id: True})
+
+    def test_leadership_check_reads_the_clock_once(self):
+        from website.admin.data_health.registry import get_check
+
+        project = self.make_project(name="At Cutoff", is_visible=True, start_date=_days_ago(365))
+        ProjectRole.objects.create(person=self.make_person(), project=project,
+                                   start_date=_days_ago(5 * 365), end_date=_days_ago(2 * 365),
+                                   lead_project_role=LeadProjectRoleTypes.PI)
+        with self._ticking():
+            rows = {r["id"]: r for r in get_check("project-leadership").get_rows()}
+        self.assertEqual(rows[project.id]["issues"], "no active PI")
+
+
+class CardWithoutStartDateTests(FrozenClockTestCase):
+    """A card with no start_date shows no stray leading dash (review 1 G5 /
+    review 2 R2-G4): the end year alone if there is one, otherwise nothing."""
+
+    def test_no_start_date_cards(self):
+        self.make_project(name="No Start Live", short_name="nostartlive", is_visible=True,
+                          keep_active=True)
+        dormant = self.make_project(name="No Start Dormant", short_name="nostartdormant",
+                                    is_visible=True)
+        self.make_publication(date=_days_ago(5 * 365)).projects.add(dormant)
+        self.make_project(name="No Start Ended", short_name="nostartended", is_visible=True,
+                          end_date=_days_ago(400))
+        html = self.client.get(reverse("website:projects")).content.decode()
+        self.assertEqual(_card_date_ranges(html), {
+            "No Start Live": "",
+            "No Start Dormant": str(_days_ago(5 * 365).year),
+            "No Start Ended": str(_days_ago(400).year),
+        })
