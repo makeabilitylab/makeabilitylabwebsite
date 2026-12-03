@@ -24,6 +24,14 @@ class SponsorAdmin(ImageCroppingMixin, admin.ModelAdmin):
 
     ordering = ('name',)  # deterministic alphabetical sort (none was defined)
 
+    def get_list_display(self, request):
+        """Funding amounts are superuser-only (as on the Grant admin), so the
+        Total Funding column is hidden from everyone else."""
+        columns = super().get_list_display(request)
+        if request.user.is_superuser:
+            return columns
+        return tuple(c for c in columns if c != 'total_funding')
+
     def total_funding(self, obj):
         return obj.grant_set.aggregate(total_funding=Sum('funding_amount'))['total_funding']
     total_funding.short_description = 'Total Funding'

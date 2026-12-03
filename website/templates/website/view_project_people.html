@@ -214,10 +214,13 @@ State is persisted via URL parameters for easy sharing and bookmarking.
   </div>
 
   <!-- Data from Django (passed as JSON) -->
+  {{ projects|json_script:"projects-data" }}
+  {{ people|json_script:"people-data" }}
+  {{ abstracted_titles|json_script:"abstracted-titles-data" }}
   <script>
-    const PROJECTS_DATA = {{ projects_json|safe }};
-    const PEOPLE_DATA = {{ people_json|safe }};
-    const ABSTRACTED_TITLES = {{ abstracted_titles_json|safe }};
+    const PROJECTS_DATA = JSON.parse(document.getElementById('projects-data').textContent);
+    const PEOPLE_DATA = JSON.parse(document.getElementById('people-data').textContent);
+    const ABSTRACTED_TITLES = JSON.parse(document.getElementById('abstracted-titles-data').textContent);
   </script>
 
   <!-- Main JavaScript -->
@@ -481,12 +484,12 @@ State is persisted via URL parameters for easy sharing and bookmarking.
             <label class="project-item ${statusClass}">
               <input 
                 type="checkbox" 
-                value="${project.short_name}" 
+                value="${escapeHtml(project.short_name)}" 
                 ${isChecked ? 'checked' : ''}
-                data-project-id="${project.id}"
+                data-project-id="${escapeHtml(project.id)}"
               >
               <span class="project-name">${escapeHtml(project.name)}</span>
-              <span class="project-people-count">(${project.people_count})</span>
+              <span class="project-people-count">(${escapeHtml(project.people_count)})</span>
             </label>
           `;
         }
@@ -806,16 +809,16 @@ State is persisted via URL parameters for easy sharing and bookmarking.
 
         // Build the card HTML
         return `
-          <div class="person ${publishedClass}" data-person-id="${person.id}">
-            <a href="/people/${person.url_name}/" class="person-image-link">
+          <div class="person ${publishedClass}" data-person-id="${escapeHtml(person.id)}">
+            <a href="/people/${encodeURIComponent(person.url_name)}/" class="person-image-link">
               <img 
-                src="${imageUrl}" 
+                src="${escapeHtml(imageUrl)}" 
                 alt="${escapeHtml(person.full_name)}"
                 class="person-image"
               >
             </a>
             <div class="person-name">
-              <a href="/people/${person.url_name}/">
+              <a href="/people/${encodeURIComponent(person.url_name)}/">
                 ${escapeHtml(person.full_name)}
               </a>
             </div>
@@ -965,10 +968,15 @@ State is persisted via URL parameters for easy sharing and bookmarking.
        * @returns {string} Escaped text
        */
       function escapeHtml(text) {
-        if (!text) return '';
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
+        if (text === null || text === undefined) return '';
+        // Quotes are escaped too, so the result is safe inside an attribute
+        // value as well as in element content.
+        return String(text)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
       }
 
       // -----------------------------------------------------------------------

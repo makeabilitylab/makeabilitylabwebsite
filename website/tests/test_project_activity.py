@@ -16,7 +16,9 @@ The status is computed, never written: ``has_ended()`` keeps meaning "explicit
 end_date has passed" so ProjectRole auto-closing doesn't fire on inactivity.
 """
 
+import datetime
 from datetime import timedelta
+from unittest import mock
 
 from django.urls import reverse
 from django.utils import timezone
@@ -34,8 +36,26 @@ def _days_ago(n):
 RECENT = 30 * 11   # about 11 months: still active
 STALE = 30 * 13    # about 13 months: past
 
+# 07:59:59 UTC on 4 Mar 2031 is 23:59:59 on 3 Mar in America/Los_Angeles
+# (TIME_ZONE), the same instant test_project_status.py freezes. A test that
+# builds "365 days ago" in setUp and checks it in the body can't straddle local
+# midnight, and a call site that takes "today" from the UTC date (one day ahead)
+# lands on the wrong side of the 365-day boundary and fails.
+FROZEN_NOW = datetime.datetime(2031, 3, 4, 7, 59, 59, tzinfo=datetime.timezone.utc)
 
-class ProjectActivityRuleTests(DatabaseTestCase):
+
+class FrozenClockTestCase(DatabaseTestCase):
+    """DatabaseTestCase with timezone.now() frozen at FROZEN_NOW."""
+
+    def setUp(self):
+        patcher = mock.patch("django.utils.timezone.now", return_value=FROZEN_NOW)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.assertEqual(timezone.localdate(), datetime.date(2031, 3, 3))
+        super().setUp()
+
+
+class ProjectActivityRuleTests(FrozenClockTestCase):
     """is_past() and Project.objects.active()/past() implement the rule and agree."""
 
     def _project(self, name, **kwargs):
@@ -125,10 +145,11 @@ class ProjectActivityRuleTests(DatabaseTestCase):
         self.assertIsNone(role.end_date)
 
 
-class ProjectActivityViewTests(DatabaseTestCase):
+class ProjectActivityViewTests(FrozenClockTestCase):
     """Listing, landing page, and project page use the derived status."""
 
     def setUp(self):
+        super().setUp()
         self.active = self.make_project(name="Active One", short_name="activeone",
                                         is_visible=True, start_date=_days_ago(RECENT))
         self.dormant = self.make_project(name="Dormant One", short_name="dormantone",
@@ -159,7 +180,7 @@ class ProjectActivityViewTests(DatabaseTestCase):
         self.assertIn('project-chip--status">Active<', html)
 
 
-class ProjectActivityHealthCheckTests(DatabaseTestCase):
+class ProjectActivityHealthCheckTests(FrozenClockTestCase):
     """The data-health check flags only projects that are past by inactivity."""
 
     def test_flags_only_inactive_past(self):

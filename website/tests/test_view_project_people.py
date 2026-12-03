@@ -12,6 +12,8 @@ flagging, and the publication indicators — so the view can be refactored safel
 import json
 from datetime import date, timedelta
 
+from django.contrib.auth import get_user_model
+from django.core.serializers.json import DjangoJSONEncoder
 from django.urls import reverse
 
 from website.models import Person, Project, Publication
@@ -24,12 +26,46 @@ from website.tests.base import DatabaseTestCase
 class ViewProjectPeopleTests(DatabaseTestCase):
     """Integration tests that exercise the real view, queryset, and template."""
 
+    def setUp(self):
+        super().setUp()
+        # The page is staff-only (it lists every person and project).
+        self.staff = get_user_model().objects.create_user(
+            username="staffer", password="pw", is_staff=True)
+        self.client.force_login(self.staff)
+
+    @staticmethod
+    def _as_json(value):
+        """Round-trip a context list through the encoder json_script uses, so
+        tests see what the browser sees (dates as ISO strings)."""
+        return json.loads(json.dumps(value, cls=DjangoJSONEncoder))
+
     def _get_people_by_id(self):
         """GET the page and return (response, {person_id: person_payload})."""
         response = self.client.get(reverse("website:view_project_people"))
         self.assertEqual(response.status_code, 200)
-        people = json.loads(response.context["people_json"])
+        people = self._as_json(response.context["people"])
         return response, {p["id"]: p for p in people}
+
+    def test_anonymous_user_is_sent_to_login(self):
+        """The dataset includes hidden projects, so it is not public."""
+        self.client.logout()
+        response = self.client.get(reverse("website:view_project_people"))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/admin/login/", response["Location"])
+
+    def test_non_staff_user_is_sent_to_login(self):
+        self.client.logout()
+        user = get_user_model().objects.create_user(username="visitor", password="pw")
+        self.client.force_login(user)
+        response = self.client.get(reverse("website:view_project_people"))
+        self.assertEqual(response.status_code, 302)
+
+    def test_script_closing_tag_in_a_name_cannot_end_the_data_block(self):
+        """Names are emitted with json_script, which escapes < > &."""
+        self.make_person(first_name="</script><script>alert(1)</script>", last_name="X")
+        response = self.client.get(reverse("website:view_project_people"))
+        self.assertNotContains(response, "</script><script>alert(1)")
+        self.assertContains(response, 'id="people-data"')
 
     def _add_position(self, person, title, start, end=None, **kwargs):
         """Create a Position for `person` (Member role unless overridden)."""
@@ -39,14 +75,14 @@ class ViewProjectPeopleTests(DatabaseTestCase):
         )
 
     def test_page_renders_and_payloads_parse(self):
-        """The view returns 200 and all three context JSON blobs are valid JSON."""
+        """The view returns 200 and all three context lists serialize to JSON."""
         person = self.make_person(first_name="Ada", last_name="Lovelace")
         self._add_position(person, Title.PHD_STUDENT, date(2020, 1, 1))
 
         response = self.client.get(reverse("website:view_project_people"))
         self.assertEqual(response.status_code, 200)
-        for key in ("people_json", "projects_json", "abstracted_titles_json"):
-            parsed = json.loads(response.context[key])
+        for key in ("people", "projects", "abstracted_titles"):
+            parsed = self._as_json(response.context[key])
             self.assertIsInstance(parsed, list)
 
     def test_project_role_aggregation(self):

@@ -7,8 +7,9 @@ from django.core.exceptions import ValidationError
 
 from image_cropping import ImageRatioField
 from website.utils.upload_validators import validate_image_upload
+from website.utils.html_sanitize import sanitize_rich_text
 
-from datetime import date, datetime, timedelta
+from datetime import timedelta
 from django.utils import timezone
 
 from .sponsor import Sponsor
@@ -257,6 +258,11 @@ class Project(models.Model):
         """
         _logger.debug("Running Project.save() method...")
 
+        # Both fields accept HTML and are output as markup (project page, API),
+        # so clean them against the allowlist in website/utils/html_sanitize.py.
+        self.summary = sanitize_rich_text(self.summary)
+        self.about = sanitize_rich_text(self.about)
+
         # Capture the slug as it currently stands in the DB *before* saving, so we
         # can detect a rename below and record the old slug as a redirecting alias
         # (#944). None for a brand-new project (no row yet).
@@ -424,7 +430,7 @@ class Project(models.Model):
             active Co-PIs, inactive Co-PIs, active student leads, inactive student leads, active postdoc leads, inactive postdoc leads,
             active research scientist leads, and inactive research scientist leads.
         """
-        current_date = timezone.now().date()
+        current_date = timezone.localdate()
 
         # Fetch all ProjectRole objects for the project at once
         # The .select_related('person') is a Django ORM method that can help optimize 
@@ -447,8 +453,14 @@ class Project(models.Model):
 
         # Use list comprehensions to create lists of active and inactive roles
         active_roles = [role for role in all_roles if role.end_date is None or role.end_date >= current_date]
-        if self.end_date is not None and self.end_date <= current_date:
+        # The end-date buffer keys on an explicit end_date (has_ended), not on the
+        # derived Past status (is_past): a project that went Past by inactivity
+        # has no end date to measure the buffer from, and its still-open roles
+        # are its leads of record (#1473).
+        if self.has_ended(today=current_date):
             active_roles += [role for role in all_roles if role.end_date is not None and role.end_date >= self.end_date - buffer_days]
+            # A role ending after today matches both rules; keep it once, in order.
+            active_roles = list(dict.fromkeys(active_roles))
 
         # Convert active_roles to a set for faster lookups
         active_roles_set = set(active_roles)
@@ -574,16 +586,25 @@ class Project(models.Model):
         """
         return self.get_most_recent_artifact() is not None
 
-    def has_ended(self):
+    def has_ended(self, today=None):
         """
         Returns true if the project's explicit end_date is strictly in the past
         (a project is still active on its end date).
 
         This is a data fact, not the displayed status: ProjectRole.save() uses it
         to auto-close roles, which must not happen just because a project went
-        quiet. For the Active/Past status shown on the site, use is_past().
+        quiet. The site's Active/Past status (listing, landing page, admin
+        Status column) also counts a year of inactivity as Past (#1473); for
+        that, use is_past() or ProjectQuerySet.active()/past(), which agree
+        with this method whenever end_date is set.
+
+        :param today: the site-local date to compare against; defaults to
+            timezone.localdate(). Pass it when the caller has already read the
+            clock, so one call never mixes two dates across midnight.
         """
-        return self.end_date is not None and self.end_date < timezone.localdate()
+        if today is None:
+            today = timezone.localdate()
+        return self.end_date is not None and self.end_date < today
 
     def get_last_activity_date(self):
         """

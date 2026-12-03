@@ -8,7 +8,6 @@ from django.views.static import serve
 from django.conf import settings
 
 from . import views
-from rest_framework.urlpatterns import format_suffix_patterns
 
 # Need to import admin because we now have "lazy" loading where
 # we try to go to a project page if someone puts http://makeabilitylab.cs.uw.edu/soundwatch
@@ -129,4 +128,7 @@ if settings.DEBUG:
         path('500-preview/', views.preview_500, name='custom_500_preview'),
     ]
 
-urlpatterns = format_suffix_patterns(urlpatterns)
+# No format_suffix_patterns() here: these are HTML pages, not API endpoints.
+# Wrapping them added a ".<ext>" variant of every route ("/" became "/.env")
+# that called the view with a format= argument it does not accept, i.e. a 500.
+# The API (website/api/urls.py) gets suffixes from its DRF router.

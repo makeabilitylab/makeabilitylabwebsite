@@ -110,22 +110,22 @@ class BannerAdmin(ImageCroppingMixin, admin.ModelAdmin):
         return format_html('<a href="{}">{}</a>', media_url, media_url) if media_url else None
     get_media_url.short_description = 'Media'
 
-    @admin.action(description='Add selected banners to the landing page')
+    @admin.action(description='Add selected banners to the landing page', permissions=['change'])
     def add_to_landing_page(self, request, queryset):
         updated = queryset.update(landing_page=True)
         self.message_user(request, f'{updated} banner(s) added to the landing page.')
 
-    @admin.action(description='Remove selected banners from the landing page')
+    @admin.action(description='Remove selected banners from the landing page', permissions=['change'])
     def remove_from_landing_page(self, request, queryset):
         updated = queryset.update(landing_page=False)
         self.message_user(request, f'{updated} banner(s) removed from the landing page.')
 
-    @admin.action(description='Mark selected banners as favorite')
+    @admin.action(description='Mark selected banners as favorite', permissions=['change'])
     def mark_favorite(self, request, queryset):
         updated = queryset.update(favorite=True)
         self.message_user(request, f'{updated} banner(s) marked as favorite.')
 
-    @admin.action(description='Unmark selected banners as favorite')
+    @admin.action(description='Unmark selected banners as favorite', permissions=['change'])
     def unmark_favorite(self, request, queryset):
         updated = queryset.update(favorite=False)
         self.message_user(request, f'{updated} banner(s) unmarked as favorite.')

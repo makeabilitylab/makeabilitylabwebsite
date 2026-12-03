@@ -32,6 +32,25 @@ from .serializers import (
 # consumer can't order by (and thereby probe) arbitrary columns.
 _PUB_ORDERING = {"date", "-date", "title", "-title"}
 
+
+def _parse_year(value):
+    """Return ``value`` as a year for ``?year=``, or None to ignore the filter.
+
+    Only 1-4 ASCII digits in 1..9999 (the range ``date__year`` can look up)
+    count. Anything else is ignored, the same way an unknown ``?ordering=``
+    falls back to the default and ``?year=abc`` always was: ``str.isdigit()``
+    alone also accepts "²" (which ``int()`` rejects) and Arabic-Indic digits,
+    and a 20-digit number or 0 made the lookup itself raise, i.e. a 500.
+
+    Example:
+        >>> _parse_year("2024"), _parse_year("²"), _parse_year("99999999999999999999")
+        (2024, None, None)
+    """
+    if not value or len(value) > 4 or not (value.isascii() and value.isdigit()):
+        return None
+    year = int(value)
+    return year if 1 <= year <= 9999 else None
+
 # Maps each lead-role type to its response key in the leadership endpoint.
 # Ordered so the response keys are stable/predictable.
 _LEAD_BUCKETS = {
@@ -101,9 +120,9 @@ class PublicationViewSet(ReadOnlyModelViewSet):
         if author:
             qs = qs.filter(authors__url_name__iexact=author)
 
-        year = params.get("year")
-        if year and year.isdigit():
-            qs = qs.filter(date__year=int(year))
+        year = _parse_year(params.get("year"))
+        if year is not None:
+            qs = qs.filter(date__year=year)
 
         venue = params.get("type")
         if venue:
