@@ -278,6 +278,21 @@ class SanitizeCommandTests(DatabaseTestCase):
         self.assertIn("Award: 1 row(s) would change", out)
         self.assertIn("<script>", Person.objects.get(pk=self.person.pk).bio)
 
+    def test_summary_is_logged_even_when_nothing_changes(self):
+        """debug.log must show the command ran, including a run with no changes."""
+        self._run()  # clean everything first
+        with self.assertLogs(self.LOGGER, level="INFO") as logs:
+            self._run("--dry-run")
+        self.assertEqual(len(logs.output), 1, logs.output)
+        self.assertIn("[dry run] sanitize_rich_text_fields: finished; 0 row(s) would change "
+                      "(Person: 0, Project: 0, Award: 0)", logs.output[0])
+
+    def test_summary_log_counts_changed_rows_per_model(self):
+        with self.assertLogs(self.LOGGER, level="INFO") as logs:
+            self._run("--dry-run")
+        self.assertIn("finished; 3 row(s) would change (Person: 1, Project: 1, Award: 1)",
+                      logs.output[-1])
+
     def test_run_cleans_rows_and_second_run_is_a_no_op(self):
         self._run()
         self.assertEqual(Person.objects.get(pk=self.person.pk).bio, "<p>Bio</p>")

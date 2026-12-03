@@ -209,6 +209,7 @@ class Command(BaseCommand):
         dry_run = options["dry_run"]
         prefix = "[dry run] " if dry_run else ""
         total = 0
+        per_model = []  # for the one-line summary written to the log
 
         for model, fields in FIELDS_TO_SANITIZE:
             changed = failed = 0
@@ -217,6 +218,7 @@ class Command(BaseCommand):
             except Exception:
                 # Never abort container startup over a cleanup step.
                 _logger.exception("sanitize_rich_text_fields: could not read %s", model.__name__)
+                per_model.append(f"{model.__name__}: unreadable")
                 continue
 
             for row in rows:
@@ -248,8 +250,16 @@ class Command(BaseCommand):
                                       model.__name__, row.get("pk"))
 
             total += changed
+            per_model.append(f"{model.__name__}: {changed}"
+                             + (f" ({failed} failed)" if failed else ""))
             self.stdout.write(f"{prefix}{model.__name__}: {changed} row(s) "
                               f"{'would change' if dry_run else 'changed'}"
                               + (f", {failed} failed" if failed else ""))
 
         self.stdout.write(f"{prefix}sanitize_rich_text_fields: {total} row(s) in total")
+        # Also to the log: stdout is not kept on the servers, so without this
+        # a run that changes nothing (or a step that never ran) looks the same
+        # in debug.log. Counts and model names only.
+        _logger.info("%ssanitize_rich_text_fields: finished; %s row(s) %s (%s)",
+                     prefix, total, "would change" if dry_run else "changed",
+                     ", ".join(per_model))
