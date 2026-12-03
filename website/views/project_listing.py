@@ -17,24 +17,24 @@ def project_listing(request):
     _logger.debug(f"Starting views/projects at {func_start_time:0.4f}")
 
     # Get today's date for filtering completed projects
-    today = timezone.now().date()
+    today = timezone.localdate()
 
     # Get the most recent publication date for each project
     latest_publication_dates = Publication.objects.filter(projects=OuterRef('pk')).order_by('-date')
 
     # Get all visible, active projects (i.e., marked is_visible and with no end
-    # date OR an end date today or in the future), ordered by most recent pub
-    # date. Visibility is governed solely by the is_visible flag (#1300).
+    # date OR an end date today or in the future; same rule as
+    # Project.has_ended()), ordered by most recent pub date. Visibility is governed solely by the is_visible flag (#1300).
     # nulls_last keeps a visible project that has no publication yet from
     # sorting to the top.
     active_projects = (Project.objects.filter(is_visible=True)
-                .filter(Q(end_date__isnull=True) | Q(end_date__gt=today))
+                .filter(Q(end_date__isnull=True) | Q(end_date__gte=today))
                 .annotate(most_recent_publication=Subquery(latest_publication_dates.values('date')[:1]))
                 .order_by(F('most_recent_publication').desc(nulls_last=True), 'id').distinct())
 
     # Get visible, completed projects (an end date before today),
     # ordered by most recent pub date
-    completed_projects = (Project.objects.filter(is_visible=True, end_date__isnull=False, end_date__lte=today)
+    completed_projects = (Project.objects.filter(is_visible=True, end_date__isnull=False, end_date__lt=today)
                 .annotate(most_recent_publication=Subquery(latest_publication_dates.values('date')[:1]))
                 .order_by(F('most_recent_publication').desc(nulls_last=True), 'id').distinct())
     

@@ -8,7 +8,7 @@ from image_cropping import ImageRatioField
 from website.utils.upload_validators import validate_image_upload
 from website.utils.html_sanitize import sanitize_rich_text
 
-from datetime import date, datetime, timedelta
+from datetime import timedelta
 from django.utils import timezone
 
 from .sponsor import Sponsor
@@ -344,7 +344,7 @@ class Project(models.Model):
             active Co-PIs, inactive Co-PIs, active student leads, inactive student leads, active postdoc leads, inactive postdoc leads,
             active research scientist leads, and inactive research scientist leads.
         """
-        current_date = timezone.now().date()
+        current_date = timezone.localdate()
 
         # Fetch all ProjectRole objects for the project at once
         # The .select_related('person') is a Django ORM method that can help optimize 
@@ -367,8 +367,10 @@ class Project(models.Model):
 
         # Use list comprehensions to create lists of active and inactive roles
         active_roles = [role for role in all_roles if role.end_date is None or role.end_date >= current_date]
-        if self.end_date is not None and self.end_date <= current_date:
+        if self.has_ended(today=current_date):
             active_roles += [role for role in all_roles if role.end_date is not None and role.end_date >= self.end_date - buffer_days]
+            # A role ending after today matches both rules; keep it once, in order.
+            active_roles = list(dict.fromkeys(active_roles))
 
         # Convert active_roles to a set for faster lookups
         active_roles_set = set(active_roles)
@@ -494,9 +496,20 @@ class Project(models.Model):
         """
         return self.get_most_recent_artifact() is not None
 
-    def has_ended(self):
-        """Returns true if the project has ended"""
-        return self.end_date is not None and self.end_date < date.today()
+    def has_ended(self, today=None):
+        """
+        Returns true if the project has ended, i.e., its end_date is strictly in
+        the past (a project is still active on its end date). This is the
+        canonical rule; the projects listing and landing page querysets mirror
+        it (pinned by tests/test_project_status.py).
+
+        :param today: the site-local date to compare against; defaults to
+            timezone.localdate(). Pass it when the caller has already read the
+            clock, so one call never mixes two dates across midnight.
+        """
+        if today is None:
+            today = timezone.localdate()
+        return self.end_date is not None and self.end_date < today
 
     def get_most_recent_artifact_date(self):
         """
