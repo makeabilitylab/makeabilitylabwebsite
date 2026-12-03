@@ -106,7 +106,13 @@ class KeywordAdmin(admin.ModelAdmin):
     list_filter = (KeywordUsageFilter,)
     actions = ['merge_keywords']
 
-    @admin.action(description='Merge selected keywords (dedup taxonomy)')
+    def has_merge_permission(self, request):
+        """Merging rewrites one keyword and deletes the others, so it needs both
+        the change and the delete permission. (Django treats a list in
+        ``permissions=[...]`` as "any of", hence this single custom check.)"""
+        return self.has_change_permission(request) and self.has_delete_permission(request)
+
+    @admin.action(description='Merge selected keywords (dedup taxonomy)', permissions=['merge'])
     def merge_keywords(self, request, queryset):
         """Merge two or more keywords into one chosen target (#1352).
 

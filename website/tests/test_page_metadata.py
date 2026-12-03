@@ -260,6 +260,40 @@ class DescriptionFallbackTests(DatabaseTestCase):
         self.assertLessEqual(len(desc), 160)
 
 
+class DescriptionEntityTests(DatabaseTestCase):
+    """Stored rich text is entity-encoded ("R&amp;D"), and the template escapes
+    the description again, so meta_description must decode entities first or
+    visitors and crawlers see "R&amp;amp;D"."""
+
+    RAW = "I do R&D on HCI < AI at AT&T"
+    RENDERED = "I do R&amp;D on HCI &lt; AI at AT&amp;T"
+
+    def _meta_description(self, resp):
+        self.assertEqual(resp.status_code, 200)
+        m = re.search(r'name="description" content="([^"]*)"', resp.content.decode())
+        return m.group(1) if m else None
+
+    def test_unit_decodes_entities_after_stripping_tags(self):
+        from website.utils.metadata import meta_description
+        self.assertEqual(meta_description("<p>R&amp;D &lt;3 <b>x</b></p>"), "R&D <3 x")
+
+    def test_member_bio_with_ampersand_and_less_than(self):
+        person = self.make_person(first_name="Amp", last_name="Ersand", bio=self.RAW)
+        _position(person)
+        resp = self.client.get(
+            reverse("website:member_by_name", kwargs={"member_name": person.url_name}))
+        self.assertEqual(self._meta_description(resp), self.RENDERED)
+        self.assertNotIn("&amp;amp;", resp.content.decode())
+
+    def test_project_summary_with_ampersand_and_less_than(self):
+        p = self.make_project(
+            name="Amp Proj", short_name="ampproj", is_visible=True,
+            start_date=date(2021, 1, 1), summary=self.RAW,
+        )
+        resp = self.client.get(reverse("website:project", args=[p.short_name]))
+        self.assertEqual(self._meta_description(resp), self.RENDERED)
+
+
 class PageMetadataSchemeTests(DatabaseTestCase):
     """Absolute URLs follow ``request.scheme``. Behind UW CSE's TLS-terminating
     proxy that is https because ``SECURE_PROXY_SSL_HEADER`` trusts the proxy's

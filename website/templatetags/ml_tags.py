@@ -7,7 +7,10 @@ import os
 
 from django.template.defaulttags import register
 
+from django.utils.safestring import mark_safe
+
 from website.models import Artifact
+from website.utils import html_sanitize
 # import website.utils.fileutils as ml_fileutils
 
 import logging
@@ -81,3 +84,31 @@ def news_slice(list, pub_cnt):
     """Returns the number of news items based on num of pubs"""
     return list[:pub_cnt + 1]
 
+
+
+@register.filter(name='sanitize_inline')
+def sanitize_inline(value):
+    """Outputs editor-entered text as HTML, keeping only <b> <strong> <i> <em> <br>.
+
+    For banner titles and captions, where editors may use simple emphasis.
+    Everything else (scripts, links, attributes) is removed, so the result is
+    safe to mark as HTML. Use ``|striptags`` instead inside an attribute.
+
+    Usage: ``{{ banner.title|sanitize_inline }}``
+    """
+    if not value:
+        return ""
+    return mark_safe(html_sanitize.sanitize_inline(str(value)))
+
+
+@register.filter(name='safe_link')
+def safe_link(url):
+    """Returns ``url`` if it is an http(s) address or a same-site path, else "".
+
+    For free-text link fields that end up in an ``href`` (``Banner.link``).
+    Compute it once with ``{% with %}`` so the opening and closing ``<a>`` tags
+    are decided by the same value.
+
+    Usage: ``{% with link=banner.link|safe_link %}{% if link %}<a href="{{ link }}">...``
+    """
+    return url if html_sanitize.is_safe_link(url) else ""

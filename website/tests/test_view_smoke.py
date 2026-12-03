@@ -27,8 +27,8 @@ from website.tests.factories import ProjectRoleFactory
 from django.urls import reverse
 
 
-# Public page routes that take no arguments. view_project_people is an AJAX-y
-# endpoint but is a plain GET that returns a rendered template, so it sweeps here.
+# Public page routes that take no arguments. (view_project_people is staff-only;
+# see test_view_project_people.py.)
 STATIC_ROUTE_NAMES = [
     "index",
     "people",
@@ -36,7 +36,6 @@ STATIC_ROUTE_NAMES = [
     "awards",
     "projects",
     "news_listing",
-    "view_project_people",
 ]
 
 # member_artifacts serves one section at a time; these are the valid types

@@ -1,3 +1,4 @@
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.dispatch import receiver
 from django.db.models.signals import pre_delete, post_save, m2m_changed, post_delete
@@ -5,6 +6,7 @@ from django.db.models.signals import pre_delete, post_save, m2m_changed, post_de
 from website.utils.fileutils import UniquePathAndRename
 from website.utils.upload_validators import validate_image_upload, validate_video_upload
 from image_cropping import ImageRatioField
+from website.utils.html_sanitize import is_safe_link
 
 from .project import Project
 from .sponsor import Sponsor
@@ -48,6 +50,20 @@ class Banner(models.Model):
     
     date_added = models.DateField(auto_now_add=True)
     date_added.help_text = "This is an automatically set, readonly field. When there are many banners specified for a page, we prioritize more recently added banners"
+
+    def clean(self):
+        """Reject a ``link`` that is not an ordinary web address.
+
+        ``link`` is a free-text field that ends up in an ``href``, so it is held
+        to http(s) URLs and same-site paths (see ``is_safe_link``). The template
+        applies the same check, so a row saved before this rule is not linked.
+        """
+        super().clean()
+        if self.link and not is_safe_link(self.link):
+            raise ValidationError({
+                'link': "Enter a full web address starting with http:// or https://, "
+                        "or a path on this site starting with / (for example /projects/).",
+            })
 
     def __str__(self):
         return f"Title={self.title} Project={self.project} LandingPage={self.landing_page} Favorite={self.favorite}"

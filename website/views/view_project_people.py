@@ -7,22 +7,27 @@ sidebar. Its main use is generating acknowledgment grids of headshots for talks
 and papers. All filtering, sorting, and grouping happens client-side for instant
 updates, so the view's job is simply to emit a complete JSON snapshot of the data.
 
-Three JSON blobs are placed in the template context:
-    - projects_json: every project, for the sidebar (id, name, short_name,
+Three lists are placed in the template context, which the template emits with
+``json_script`` (never by writing JSON straight into a ``<script>``: names are
+editor-entered text, and a ``</script>`` in one would end the block):
+    - projects: every project, for the sidebar (id, name, short_name,
       is_active, people_count).
-    - people_json: every Person, with position, school/department, lab dates,
+    - people: every Person, with position, school/department, lab dates,
       per-project role durations, and publication indicators.
-    - abstracted_titles_json: the ordered abstracted-title groups used for the
+    - abstracted_titles: the ordered abstracted-title groups used for the
       "group by position" mode.
+
+The page is staff-only: it is an internal tool linked from the admin header, and
+its dataset covers every person and project, including ones the public site
+does not show.
 
 The client persists its display options in the URL query string; the server does
 not read those parameters — it always returns the full dataset.
 """
 
-import json
 from datetime import date
 
-from django.core.serializers.json import DjangoJSONEncoder
+from django.contrib.admin.views.decorators import staff_member_required
 from django.db.models import Count, Q
 from django.shortcuts import render
 
@@ -206,6 +211,7 @@ def _build_person_payload(person, director_id, is_phd_advisee, today):
     }
 
 
+@staff_member_required
 def view_project_people(request):
     """
     Renders the project-people page with the full people/projects dataset.
@@ -214,8 +220,9 @@ def view_project_people(request):
         request: Django HTTP request object.
 
     Returns:
-        Rendered ``website/view_project_people.html`` with three JSON context
-        blobs (projects, people, abstracted titles) for client-side rendering.
+        Rendered ``website/view_project_people.html`` with three context lists
+        (projects, people, abstracted titles) for client-side rendering.
+        Anonymous and non-staff users are redirected to the admin login.
     """
     today = date.today()
 
@@ -245,8 +252,8 @@ def view_project_people(request):
     ]
 
     context = {
-        "projects_json": json.dumps(_build_projects_payload(), cls=DjangoJSONEncoder),
-        "people_json": json.dumps(people_data, cls=DjangoJSONEncoder),
-        "abstracted_titles_json": json.dumps(abstracted_titles, cls=DjangoJSONEncoder),
+        "projects": _build_projects_payload(),
+        "people": people_data,
+        "abstracted_titles": abstracted_titles,
     }
     return render(request, "website/view_project_people.html", context)

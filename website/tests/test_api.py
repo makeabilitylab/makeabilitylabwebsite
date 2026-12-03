@@ -167,6 +167,20 @@ class ApiTestCase(DatabaseTestCase):
         resp = self.client.get("/api/v1/publications/?year=2023")
         self.assertEqual(resp.json()["count"], 1)
 
+    def test_publications_malformed_year_is_ignored(self):
+        """A year that is not 1-4 ASCII digits in 1..9999 is ignored, like
+        ``?year=abc`` always was, rather than raising a 500."""
+        total = self.client.get("/api/v1/publications/").json()["count"]
+        for year in ("abc", "\u00b2", "\u0663", "99999999999999999999", "0", "-1", "", " 2023"):
+            with self.subTest(year=year):
+                resp = self.client.get("/api/v1/publications/", {"year": year})
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.json()["count"], total)
+
+    def test_publications_year_with_no_matches_is_empty(self):
+        resp = self.client.get("/api/v1/publications/?year=1900")
+        self.assertEqual(resp.json()["count"], 0)
+
     def test_publications_filter_by_type(self):
         self.assertEqual(
             self.client.get("/api/v1/publications/?type=Journal").json()["count"], 1

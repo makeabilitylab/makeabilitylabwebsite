@@ -49,7 +49,9 @@ services:
       #
       # To connect externally: localhost:6543
       # The website container connects internally via: db:5432
-      - '6543:5432'
+      # Bound to 127.0.0.1 so the dev database (default password) is not
+      # reachable from other machines on your network.
+      - '127.0.0.1:6543:5432'
 
     environment:
       # These environment variables configure the PostgreSQL instance.
