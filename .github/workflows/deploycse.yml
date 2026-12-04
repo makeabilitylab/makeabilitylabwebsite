@@ -16,6 +16,10 @@ jobs:
      # variable DISABLE_LOGIN_THROTTLE to 'true' and redeploy to turn it off
      # (docs/ADMIN_USERS_AND_GROUPS.md). Empty normally.
      ML_DISABLE_LOGIN_THROTTLE: ${{ vars.DISABLE_LOGIN_THROTTLE }}
+     # Project inactivity rule (#1473): set the variable
+     # PROJECT_INACTIVITY_PAST_ENABLED to 'true' and redeploy to turn it on
+     # (see settings.py). Empty, i.e. off, by default.
+     ML_PROJECT_INACTIVITY_PAST_ENABLED: ${{ vars.PROJECT_INACTIVITY_PAST_ENABLED }}
      MEDIA_PATH: /cse/web/research/makelab/www
      CONFIG_PATH: /cse/web/research/makelab/secret/config.ini
      POSTGRES_IMAGE: postgres:16
@@ -23,7 +27,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
-      - run: docker compose build website
+      # --pull: start from the newest published image for the Dockerfile's
+      # FROM tag, so Debian security updates reach every deploy (#1460).
+      - run: docker compose build --pull website
 
       # Preflight: load the Django settings in a throwaway container, with this
       # host's real config.ini mount, env and container user, BEFORE replacing

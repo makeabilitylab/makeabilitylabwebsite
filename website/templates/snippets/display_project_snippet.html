@@ -51,9 +51,10 @@ THUMBNAIL NOTES:
 {% load thumbnail %}
 {% load ml_tags %}
 
+{# data-project-keywords: umbrella short names joined by "|", matched whole by project-listing-filter.js (#1474). #}
 <article class="project-card" 
          role="listitem"
-         data-project-keywords="{% for project_umbrella in project.project_umbrellas.all %}{{ project_umbrella.short_name }} {% endfor %}">
+         data-project-keywords="{% for project_umbrella in project.project_umbrellas.all %}{{ project_umbrella.short_name }}{% if not forloop.last %}|{% endif %}{% endfor %}">
   
   <!-- Project Thumbnail -->
   <div class="project-image">
@@ -83,14 +84,27 @@ THUMBNAIL NOTES:
     </h3>
     
     <p class="project-date-range">
-      {{ project.start_date.year }}
-      {% if project.has_ended %}
-        {% if project.start_date.year != project.end_date.year %}
-        – {{ project.end_date.year }}
+      {% comment %}
+      Cards show "Present" for every Active project, even one with a future end
+      date; an ended project shows its end year, and one that is Past by
+      inactivity shows its last-activity year (#1473). See get_card_end_date().
+      With no start_date there is no range: show the end year alone if there is
+      one, and nothing otherwise (no stray leading dash).
+      {% endcomment %}
+      {% with display_end=project.get_card_end_date %}
+        {% if project.start_date %}
+          {{ project.start_date.year }}
+          {% if display_end %}
+            {% if project.start_date.year != display_end.year %}
+            – {{ display_end.year }}
+            {% endif %}
+          {% else %}
+            – Present
+          {% endif %}
+        {% elif display_end %}
+          {{ display_end.year }}
         {% endif %}
-      {% else %}
-        – Present
-      {% endif %}
+      {% endwith %}
     </p>
   </div>
   

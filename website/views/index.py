@@ -53,11 +53,12 @@ def index(request):
     # Get the most recent publication date for each project
     latest_publication_dates = Publication.objects.filter(projects=OuterRef('pk')).order_by('-date')
 
-    # Get all visible, active projects (i.e., marked is_visible and with no end
-    # date), ordered by most recent pub date and limited to MAX_NUM_PROJECTS.
-    # Visibility is governed solely by the is_visible flag (#1300). nulls_last
-    # keeps a visible project that has no publication yet from sorting to the top.
-    active_projects = (Project.objects.filter(is_visible=True, end_date__isnull=True)
+    # Get all visible, active projects (derived status, #1473: same rule as
+    # Project.is_past() and the projects listing), ordered by most recent pub
+    # date and limited to MAX_NUM_PROJECTS. Visibility is governed solely by the
+    # is_visible flag (#1300). nulls_last keeps a visible project that has no
+    # publication yet from sorting to the top.
+    active_projects = (Project.objects.filter(is_visible=True).active()
                 .annotate(most_recent_publication=Subquery(latest_publication_dates.values('date')[:1]))
                 .order_by(F('most_recent_publication').desc(nulls_last=True), 'id').distinct())[:MAX_NUM_PROJECTS]
 
@@ -133,13 +134,15 @@ def get_landing_page_banners(max_num_banners=5):
     # Exclude banners tied to a private project (#1300) so a hidden project
     # isn't named (with a now-404 link) in the landing carousel. Banners with
     # no project, or a visible project, are unaffected.
-    fav_banners = list(Banner.objects.filter(favorite=True, landing_page=True)
+    # displayable() leaves out a banner whose only media is a video still being
+    # converted (#1468), which would otherwise be an empty slide.
+    fav_banners = list(Banner.objects.displayable().filter(favorite=True, landing_page=True)
                        .exclude(project__is_visible=False).order_by('-date_added'))
     random.shuffle(fav_banners)
     banners = fav_banners[:max_num_banners]
     
     if len(banners) < max_num_banners:
-        other_banners = list(Banner.objects.filter(landing_page=True)
+        other_banners = list(Banner.objects.displayable().filter(landing_page=True)
                         .exclude(project__is_visible=False)
                         .exclude(id__in=[b.id for b in banners]) # exclude banners in original list
                         .order_by('-date_added', '?')[:max_num_banners-len(banners)])

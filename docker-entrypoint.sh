@@ -87,6 +87,19 @@ echo "******************************************"
 python manage.py makemigrations website
 python manage.py migrate website
 
+echo "****************** STEP 3.1/5: docker-entrypoint.sh ************************"
+echo "3.1 Running 'python manage.py add_missing_model_columns' to add any table/column the models define but the DB lacks"
+echo "******************************************"
+# Safety net for the two steps above. website/migrations/ is gitignored and
+# regenerated here, and when that regeneration adds nothing (the directory is
+# not writable by this container's user, or a fresh 0001_initial is already
+# recorded as applied), new model fields never reach the database and every
+# query on that model fails. This compares each website model with the live
+# schema and adds what is missing with Django's schema editor -- no migration
+# files involved. Additive only (never drops or alters) and idempotent. A
+# failure is reported and startup continues.
+python manage.py add_missing_model_columns || echo "add_missing_model_columns reported failures; continuing startup"
+
 echo "****************** STEP 4/5: docker-entrypoint.sh ************************"
 echo "4.0 Running 'python manage.py delete_unused_files' to delete unused files in file system"
 echo "******************************************"
@@ -229,6 +242,11 @@ python manage.py warm_api_thumbnails
 #   GUNICORN_TIMEOUT  per-request worker timeout in seconds. Gunicorn's default
 #                     of 30s can kill slow admin operations (ImageMagick/PDF
 #                     thumbnail generation), so we default to 120.
+#
+# --no-control-socket: Gunicorn 25.1+ opens a Unix control socket by default
+# that can add, kill, or shut down workers (`gunicornc`). We never use it, so
+# keep it closed rather than leave an extra control surface inside the
+# container (#1460).
 echo "****************** STEP 5/5: docker-entrypoint.sh ************************"
 if [ "$DJANGO_ENV" = "TEST" ] || [ "$DJANGO_ENV" = "PROD" ]; then
   GUNICORN_WORKERS="${GUNICORN_WORKERS:-3}"
@@ -239,6 +257,7 @@ if [ "$DJANGO_ENV" = "TEST" ] || [ "$DJANGO_ENV" = "PROD" ]; then
     --bind 0.0.0.0:8000 \
     --workers "$GUNICORN_WORKERS" \
     --timeout "$GUNICORN_TIMEOUT" \
+    --no-control-socket \
     --access-logfile - \
     --error-logfile -
 else

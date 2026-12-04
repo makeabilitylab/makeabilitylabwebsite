@@ -87,6 +87,29 @@ Match `git_sha` against the commit you pushed — **not `built_at`**, which has 
 fresh while the host served stale code. The build log is the workflow run's log
 in the repository's GitHub Actions tab (`gh run list --workflow=deploycse-test.yml`).
 
+### Image dependency: ffmpeg (banner videos, #1468)
+
+The image installs Debian's `ffmpeg` package (which also provides `ffprobe`) to
+convert uploaded banner videos. It grows the image by about 560 MB, and the first build after
+it was added is slow, because the new `apt` layer invalidates the cached `pip`
+layer.
+
+`/version.json` reports `"ffmpeg": true` when both tools are on the image's
+PATH. `false` means the bind-mounted checkout is ahead of the image (or the
+image was built without ffmpeg); the site still works, but banner video uploads
+over 10 MB are refused, and smaller ones are served as uploaded, until the image
+is rebuilt. Locally, rebuild with `./run-docker-local-dev.sh --build`.
+
+After a deploy that changes this, check on the test server before tagging:
+
+- `/version.json` shows the new `git_sha` and `"ffmpeg": true`;
+- in `/admin`, upload a banner video: the banner list's **Video** column reads
+  `converting…`, then the converted size (reload to see it change);
+- uploads of about 100, 200 and 250 MB succeed through the CSE proxy (its body
+  limit and timeouts are not in this repo), on campus and on a slower
+  connection. If they fail below 250 MB, lower `MAX_UPLOAD_BYTES` in
+  `website/utils/video_utils.py` or raise the Gunicorn worker timeout.
+
 ## Versioning
 
 We use [Semantic Versioning](https://semver.org/) for production releases.
@@ -165,6 +188,13 @@ grep -cE '^(SECRET_KEY|ALLOWED_HOSTS) *[=:]' /cse/web/research/makelab/secret/co
 ### Environment Variables
 
 Production-specific settings are configured in `settings.py` using values from `config.ini`. Local development uses different defaults specified in `docker-compose-local-dev.yml`.
+
+Two switches come from GitHub Actions variables instead, so they can be flipped without a commit: set the variable (per deploy environment, `test` or `prod`, or for the whole repository), then redeploy. The deploy workflows pass each one to the container as an `ML_`-prefixed environment variable.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `DISABLE_LOGIN_THROTTLE` | empty (throttle on) | `true` turns admin login throttling off; see `docs/ADMIN_USERS_AND_GROUPS.md`. |
+| `PROJECT_INACTIVITY_PAST_ENABLED` | empty (rule off) | `true` shows a project with no end date as Past after 365 days without activity (#1473). Before turning it on, review Admin > Data Health > "Projects past by inactivity", which lists the projects that would go Past, and tick "Keep active" on any that are still alive. |
 
 ### Static Files vs. Dynamic Requests (Apache routing)
 

@@ -7,6 +7,7 @@ from website.admin_list_filters import ActiveProjectsFilter
 from image_cropping import ImageCroppingMixin
 
 from django.utils.html import format_html # for formatting thumbnails
+from django.utils import timezone
 from easy_thumbnails.files import get_thumbnailer # for generating thumbnails
 import os # for checking if thumbnail file exists
 from django import forms
@@ -14,6 +15,9 @@ from django.db.models import F, Q, Count, OuterRef, Subquery, IntegerField, Valu
 from django.db.models.functions import Greatest, Coalesce
 from website.admin.utils import related_count_subquery
 from website.admin.admin_site import ml_admin_site
+from website.admin.banner_admin import (
+    BannerAdminForm, conversion_queued_message, video_conversion_status_html,
+)
 
 
 def _contributor_count_subquery():
@@ -52,9 +56,18 @@ class ProjectRoleInline(admin.TabularInline):
         return qs.order_by(F('end_date').desc(nulls_first=True))
 
 class BannerInline(ImageCroppingMixin, admin.StackedInline):
-    """This allows us to edit Banner from the Project page"""
+    """This allows us to edit Banner from the Project page.
+
+    Uses the same form as BannerAdmin, so a video uploaded here is kept as the
+    original and converted in the background too (#1468)."""
     model = Banner
+    form = BannerAdminForm
+    readonly_fields = ('video_conversion_status',)
     extra = 1  # Number of extra "empty" forms to show at the bottom
+
+    @admin.display(description='Video status')
+    def video_conversion_status(self, obj):
+        return video_conversion_status_html(obj)
 
 class PhotoInline(ImageCroppingMixin, admin.StackedInline):
     """This allows us to add Photos from the Project page"""
@@ -89,7 +102,7 @@ class ProjectAdmin(ImageCroppingMixin, admin.ModelAdmin):
     # info on displaying multiple entries comes from http://stackoverflow.com/questions/9164610/custom-columns-using-django-admin
     # The count / most-recent-artifact columns read annotations set in
     # get_queryset() (sortable) rather than the per-row model methods (#1346).
-    list_display = ('name', 'is_visible', 'get_display_thumbnail', 'start_date', 'end_date', 'has_ended',
+    list_display = ('name', 'is_visible', 'get_display_thumbnail', 'start_date', 'end_date', 'status', 'keep_active',
                     'contributor_count', 'people_count',
                     'current_member_count', 'past_member_count',
                     'most_recent_artifact_date', 'most_recent_artifact_type',
@@ -106,12 +119,12 @@ class ProjectAdmin(ImageCroppingMixin, admin.ModelAdmin):
 
     fieldsets = [
         (None,                      {'fields': ['name', 'display_short_name', 'short_name', 'is_visible']}),
-        ('About',                   {'fields': ['start_date', 'end_date', 'summary', 'about', 'gallery_image', 'cropping', 'thumbnail_alt_text']}),
+        ('About',                   {'fields': ['start_date', 'end_date', 'keep_active', 'summary', 'about', 'gallery_image', 'cropping', 'thumbnail_alt_text']}),
         ('Links',                   {'fields': ['website', 'data_url', 'featured_video', 'featured_code_repo_url']}),
         ('Associations',            {'fields': ['project_umbrellas', 'keywords']}),
     ]
     
-    list_filter = (ActiveProjectsFilter, 'is_visible')
+    list_filter = (ActiveProjectsFilter, 'is_visible', 'keep_active')
 
     def get_queryset(self, request):
         """Collapse the Project changelist's ~10 per-row count/aggregate columns
@@ -132,7 +145,8 @@ class ProjectAdmin(ImageCroppingMixin, admin.ModelAdmin):
                 .order_by('-date').values('date')[:1]
             )
 
-        return (super().get_queryset(request).annotate(
+        # with_activity() backs the Status column without a query per row (#1473).
+        return (super().get_queryset(request).with_activity().annotate(
             _pub_count=related_count_subquery(Publication, 'projects'),
             _talk_count=related_count_subquery(Talk, 'projects'),
             _video_count=related_count_subquery(Video, 'projects'),
@@ -157,6 +171,19 @@ class ProjectAdmin(ImageCroppingMixin, admin.ModelAdmin):
         ))
 
     # --- Annotation-backed changelist columns (sortable; see get_queryset) ---
+
+    def status(self, obj):
+        """Derived Active/Past status shown on the public site (#1473).
+
+        Reads the clock once, so the two checks can't straddle midnight.
+        """
+        today = timezone.localdate()
+        if obj.has_ended(today=today):
+            return 'Past (end date)'
+        if obj.is_past_by_inactivity(today=today):
+            return 'Past (inactive)'
+        return 'Active'
+    status.short_description = 'Status'
 
     def pub_count(self, obj):
         return obj._pub_count
@@ -227,6 +254,14 @@ class ProjectAdmin(ImageCroppingMixin, admin.ModelAdmin):
         return 'No Thumbnail'
     
     get_display_thumbnail.short_description = 'Thumbnail'
+
+    def save_formset(self, request, form, formset, change):
+        super().save_formset(request, form, formset, change)
+        # A banner video uploaded through the inline is converted in the
+        # background (#1468); tell the editor, as BannerAdmin does.
+        for inline_form in formset.forms:
+            if getattr(inline_form, 'video_conversion_queued', False):
+                self.message_user(request, conversion_queued_message(inline_form.instance))
 
     def get_search_results(self, request, queryset, search_term):
         """In this code, get_search_results is a method that Django calls to get the list of results 

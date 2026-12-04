@@ -261,10 +261,14 @@ if DJANGO_ENV in ('PROD', 'TEST'):
     SESSION_COOKIE_AGE = 24 * 60 * 60
 
 # Makeability Lab Global Variables, including Makeability Lab version
-ML_WEBSITE_VERSION = "2.36.0" # Keep this updated with each release and also change the short description below
-ML_WEBSITE_VERSION_DESCRIPTION = "Editor-entered text (bios, project descriptions, awards, banners) is now cleaned to a fixed set of formatting tags. Everyone is logged out once and sessions last 24 hours. The Users list shows Active, Superuser, Groups and Last login."
+ML_WEBSITE_VERSION = "2.37.0" # Keep this updated with each release and also change the short description below
+ML_WEBSITE_VERSION_DESCRIPTION = "Projects page: a topic sidebar for filtering, and one consistent rule for which projects are active or past. Uploaded banner videos are converted for the web, and related-project thumbnails keep their crop. Security updates: Django 5.2.20 and a refreshed server image (Python 3.13.18, Debian 12.15)."
 DATE_MAKEABILITYLAB_FORMED = datetime.date(2012, 1, 1)  # Date Makeability Lab was formed
 MAX_BANNERS = 7 # Maximum number of banners on a page
+
+# Banner video conversion (#1468) runs in a daemon thread after the admin save
+# commits. settings_test.py turns this on so tests run the job inline.
+BANNER_VIDEO_CONVERT_INLINE = False
 
 # With the upgrade to Django 3.2, we now need to specify the default auto field for primary keys
 # See: 
@@ -605,6 +609,20 @@ BACKUP_STATUS_FILE = os.environ.get('ML_BACKUP_STATUS_FILE', '/var/backup-status
 # not 24h: backups run daily, so one missed pass or a little clock skew should
 # not raise an alarm — but a second consecutive miss should.
 BACKUP_STALE_AFTER_HOURS = int(os.environ.get('ML_BACKUP_STALE_AFTER_HOURS', '36'))
+
+# Project inactivity rule (#1473). When on, a visible project with no end date
+# that isn't marked "Keep active" is shown as Past once nothing new (publication,
+# talk, poster, video, tagged news item, or its start date) is dated within the
+# last 365 days. OFF by default, so deploying the rule changes nothing: Past
+# means only "end date has passed". While it is off, Admin > Data Health >
+# "Projects past by inactivity" lists the projects that WOULD go Past; review
+# that list, tick "Keep active" where needed, then turn it on by setting the
+# GitHub variable PROJECT_INACTIVITY_PAST_ENABLED to 'true' (per deploy
+# environment, test or prod) and redeploying. The deploy workflows pass it in as
+# ML_PROJECT_INACTIVITY_PAST_ENABLED. Read through
+# website.models.project.inactivity_past_enabled().
+PROJECT_INACTIVITY_PAST_ENABLED = (
+    os.environ.get('ML_PROJECT_INACTIVITY_PAST_ENABLED', '').strip().lower() in ('true', '1', 'yes', 'on'))
 
 # Application definition
 INSTALLED_APPS = [

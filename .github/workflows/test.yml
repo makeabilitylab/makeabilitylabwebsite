@@ -39,17 +39,21 @@ jobs:
       DATABASE_HOST: localhost
       DATABASE_PORT: 5432
       DJANGO_ENV: DEBUG
+      # RealFfmpegTests (test_video_utils.py) skips when ffmpeg is missing, so a
+      # laptop without it stays green; here a missing ffmpeg is a failure.
+      REQUIRE_FFMPEG: "1"
 
     steps:
       - uses: actions/checkout@v4
 
       # Mirror the Dockerfile's system deps: ImageMagick + Ghostscript power the
       # PDF→thumbnail path that Artifact.save() runs (exercised by the Talk
-      # fixtures); libpq-dev is needed to build psycopg2 from source.
+      # fixtures); libpq-dev is needed to build psycopg2 from source; ffmpeg
+      # (with ffprobe) runs RealFfmpegTests, the banner video commands (#1468).
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends imagemagick ghostscript libpq-dev
+          sudo apt-get install -y --no-install-recommends imagemagick ghostscript libpq-dev ffmpeg
           sudo cp imagemagick-policy.xml /etc/ImageMagick-6/policy.xml
 
       - name: Set up Python
@@ -65,7 +69,7 @@ jobs:
       # it directly here rather than pulling all of requirements-dev.txt, which
       # would drag in Playwright. Keep this pin in sync with requirements-dev.txt.
       - name: Install coverage
-        run: pip install coverage==7.14.1
+        run: pip install coverage==7.18.0
 
       # `coverage run` wraps the same test command and propagates its exit code,
       # so a test failure still fails this step (red ✗ + email). Config is in
@@ -110,8 +114,9 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Browser end-to-end tests (member-page "Load more"/"Load all", bio toggle,
-  # section nav). Kept in a SEPARATE job from `test` so the fast unit/integration
-  # signal stays fast and isolated — a slow or flaky browser run doesn't muddy
+  # section nav; hero carousel; Projects-page topic filter, #1474). Kept in a
+  # SEPARATE job from `test` so the fast unit/integration signal stays fast
+  # and isolated — a slow or flaky browser run doesn't muddy
   # "did the logic break?". Like `test`, this is report-only (it doesn't block
   # the push or the deploy). Playwright + its browser live in requirements-dev.txt
   # only, never in the production image.
@@ -170,7 +175,7 @@ jobs:
         run: python -m playwright install --with-deps chromium
 
       - name: Run end-to-end tests
-        run: python manage.py test website.tests.test_member_e2e --settings=makeabilitylab.settings_test --verbosity=2
+        run: python manage.py test website.tests.test_member_e2e website.tests.test_hero_carousel_e2e website.tests.test_project_listing_e2e --settings=makeabilitylab.settings_test --verbosity=2
 
   # Accessibility sweep (Pa11y + Axe, WCAG 2.0 AA). CONTRIBUTING requires Pa11y
   # on UI changes but nothing enforced it (#1278 item 6). This wires it in.

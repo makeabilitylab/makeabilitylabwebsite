@@ -92,6 +92,10 @@ class ProjectDatesStrTests(SimpleTestCase):
         obj = MagicMock()
         obj.start_date = start
         obj.end_date = end
+        # get_project_dates_str reads the display end (end_date, or the last
+        # activity date for a project past by inactivity, #1473). With a mock,
+        # treat a None end as still active.
+        obj.get_display_end_date.return_value = end
         return Project.get_project_dates_str(obj)
 
     def test_ongoing_project_returns_start_present(self):
