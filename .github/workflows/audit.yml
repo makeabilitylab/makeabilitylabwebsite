@@ -2,25 +2,34 @@ name: Security audit
 
 # Weekly check of what we ship for known vulnerabilities (#1460):
 #   1. pip-audit over the pinned Python requirements, and
-#   2. Trivy over the built Docker image, which covers the Debian packages
-#      from the base image and the Dockerfile's apt-get layer (ImageMagick and
-#      Ghostscript, which process every uploaded PDF).
+#   2. Trivy over the built Docker image: the Debian packages from the base
+#      image and the Dockerfile's apt-get layer (ImageMagick and Ghostscript,
+#      which process every uploaded PDF), plus the Python packages installed
+#      in the image (pip and setuptools included, which pip-audit's pin check
+#      does not see).
 #
 # Report-only: a finding makes the run red, sends GitHub's usual failure email
 # and lists the findings in the run's Summary. It blocks nothing, not even a
 # merge or a deploy. It also runs on PRs that change what goes into the image,
 # so a dependency PR shows its effect before it merges.
 #
+# Known false positives are listed, with reasons, in .trivyignore.
+#
+# Dependabot can't see versions pinned in run: lines, so the pip-audit and
+# Trivy pins below must be bumped by hand (Trivy: update the tag and digest
+# together; `docker buildx imagetools inspect aquasec/trivy:<tag>` prints it).
+#
 # Logs are public (public repo). Both tools print package names, versions and
 # advisory IDs only; nothing here reads secrets or config.ini.
 on:
   schedule:
-    - cron: "17 14 * * 1"   # Mondays 14:17 UTC (6–7 AM Pacific), after Dependabot's run
+    - cron: "17 14 * * 1"   # Mondays 14:17 UTC (6–7 AM Pacific)
   workflow_dispatch:
   pull_request:
     paths:
       - "requirements*.txt"
       - "Dockerfile"
+      - ".trivyignore"
       - ".github/workflows/audit.yml"
 
 permissions:
@@ -41,15 +50,37 @@ jobs:
       # anything (psycopg2 would otherwise need libpq to build).
       - name: Audit requirements.txt
         run: |
-          set -o pipefail
-          pip-audit -r requirements.txt --no-deps --disable-pip --desc on --format markdown \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+          status=0
+          pip-audit -r requirements.txt --no-deps --disable-pip --desc on \
+            --format markdown > audit.md || status=$?
+          cat audit.md
+          {
+            echo "## pip-audit: requirements.txt"
+            if [ -s audit.md ]; then cat audit.md
+            elif [ "$status" -eq 0 ]; then echo "No known vulnerabilities found."
+            else echo "pip-audit failed (exit $status) without a report; see the step log."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      # Runs even if the step above failed, so both files are always reported.
+      # The dev-only pins are few and don't pin their own dependencies (e.g.
+      # Playwright's greenlet), so pip-audit resolves them here.
       - name: Audit requirements-dev.txt extras
+        if: ${{ !cancelled() }}
         run: |
-          set -o pipefail
-          grep -v '^-r' requirements-dev.txt > /tmp/dev-only.txt
-          pip-audit -r /tmp/dev-only.txt --no-deps --disable-pip --desc on --format markdown \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+          sed -E '/^[[:space:]]*(-r|--requirement)([[:space:]=]|$)/d' requirements-dev.txt > "$RUNNER_TEMP/dev-only.txt"
+          status=0
+          pip-audit -r "$RUNNER_TEMP/dev-only.txt" --desc on \
+            --format markdown > audit-dev.md || status=$?
+          cat audit-dev.md
+          {
+            echo "## pip-audit: requirements-dev.txt (dev-only pins and their dependencies)"
+            if [ -s audit-dev.md ]; then cat audit-dev.md
+            elif [ "$status" -eq 0 ]; then echo "No known vulnerabilities found."
+            else echo "pip-audit failed (exit $status) without a report; see the step log."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
   docker-image:
     runs-on: ubuntu-24.04
@@ -58,25 +89,45 @@ jobs:
       # --pull so the scan sees the current base image, as a fresh deploy build
       # would, rather than a stale local layer.
       - name: Build the image
+        id: build
         run: docker build --pull -t makelab_image:audit .
-      # Fixed OS-package vulnerabilities at HIGH or CRITICAL: the ones a base
-      # image refresh or an apt upgrade can actually remove.
+      # Fixed vulnerabilities at HIGH or CRITICAL, in OS and Python packages:
+      # the ones a base-image refresh, an apt upgrade or a pin bump can remove.
+      # Pinned by digest because this container gets the Docker socket; the tag
+      # is kept for readability.
       - name: Scan with Trivy
+        id: trivy
+        continue-on-error: true
         run: |
           set -o pipefail
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            aquasec/trivy:0.77.0 image --scanners vuln --severity HIGH,CRITICAL \
-            --ignore-unfixed --exit-code 1 --format table makelab_image:audit \
+            -v "$PWD/.trivyignore:/trivy/.trivyignore:ro" \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --ignorefile /trivy/.trivyignore \
+            --exit-code 1 --format table makelab_image:audit \
             | tee trivy.txt
-        continue-on-error: true
-        id: trivy
+      # Skipped when the build failed (that step already made the job red).
       - name: Summarize
-        if: always()
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           {
             echo "## Trivy: HIGH/CRITICAL fixed vulnerabilities in the image"
-            echo '```'
-            tail -c 60000 trivy.txt || echo "(no output)"
-            echo '```'
+            if [ ! -s trivy.txt ]; then
+              echo "Trivy produced no report (step outcome: ${{ steps.trivy.outcome }}); see the step log."
+            elif ! grep -q '^Total: ' trivy.txt; then
+              if [ "${{ steps.trivy.outcome }}" = "success" ]; then echo "No findings."
+              else echo "Trivy failed without listing findings; see the step log."
+              fi
+            else
+              # Totals first, so they survive the size cap on the detail below.
+              echo '```'
+              grep -B2 '^Total: ' trivy.txt | grep -v '^--$'
+              echo '```'
+              echo "### Detail (last 60 kB; the full table is in the step log)"
+              echo '```'
+              tail -c 60000 trivy.txt
+              echo '```'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
           test "${{ steps.trivy.outcome }}" = "success"
