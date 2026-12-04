@@ -22,7 +22,7 @@ jobs:
      ML_PROJECT_INACTIVITY_PAST_ENABLED: ${{ vars.PROJECT_INACTIVITY_PAST_ENABLED }}
      MEDIA_PATH: /cse/web/research/makelab/www-test
      CONFIG_PATH: /cse/web/research/makelab/secret/config-test.ini
-     POSTGRES_IMAGE: postgres:16
+     POSTGRES_IMAGE: docker.io/library/postgres:16
      POSTGRES_VOLUME: postgres16-data
 
     steps:
