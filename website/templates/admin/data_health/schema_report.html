@@ -1,0 +1,149 @@
+{% extends "admin/base_site.html" %}
+{% load i18n %}
+
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">{% translate 'Home' %}</a>
+    &rsaquo; <a href="{% url 'admin:data_health_dashboard' %}">{% translate 'Data Health' %}</a>
+    &rsaquo; {% translate 'Schema report' %}
+  </div>
+{% endblock %}
+
+{% block content %}
+  {% comment %}
+    Schema report (#1492): how this server's database differs from the
+    website models, for choosing the #1317 migration baseline. The view builds
+    the report on every request; the dashboard only links here, so it never
+    pays for the introspection.
+  {% endcomment %}
+  <p class="dh-intro">
+    How this server's database schema differs from the <code>website</code>
+    models, in both directions. Read-only: the report reads the PostgreSQL
+    catalogs and the <code>django_migrations</code> table, and no other table.
+    It changes nothing.
+  </p>
+
+  <p>
+    <a class="button" href="{% url 'admin:data_health_schema_download' %}">{% translate 'Download full schema (JSON)' %}</a>
+  </p>
+  <p class="dh-note">
+    The download holds every table in the <code>public</code> schema (all
+    apps): columns, indexes, constraints and foreign keys, plus this diff and
+    the migration rows. It contains no row data, but column defaults, check
+    definitions and index predicates are SQL that can contain literal values.
+    Read the file before attaching it anywhere public.
+  </p>
+
+  <h2 class="dh-section-heading">Summary</h2>
+  <table class="dh-kv">
+    <caption>Differences found, and this server's versions when the report was generated.</caption>
+    <tbody>
+      <tr><th scope="row">Differences</th>
+        <td>
+          <span class="dh-count {% if diff_count %}dh-count-warn{% else %}dh-count-ok{% endif %}">{{ diff_count }}</span>
+        </td>
+      </tr>
+      <tr><th scope="row">Model tables compared</th><td>{{ model_table_count }}</td></tr>
+      <tr><th scope="row">Tables in the database</th><td>{{ table_count }}</td></tr>
+      <tr><th scope="row">Environment</th><td>{{ meta.django_env }}</td></tr>
+      <tr><th scope="row">Site version</th><td>{{ meta.website_version }} (<code>{{ meta.git_sha }}</code>)</td></tr>
+      <tr><th scope="row">Django</th><td>{{ meta.django_version }}</td></tr>
+      <tr><th scope="row">PostgreSQL</th><td>{{ meta.postgres_version }}</td></tr>
+      <tr><th scope="row">Generated</th><td>{{ meta.generated_at }}</td></tr>
+    </tbody>
+  </table>
+
+  <h2 class="dh-section-heading">Differences from the models</h2>
+  {% if not groups %}
+    <p><span class="dh-count dh-count-ok">The database matches the website models.</span></p>
+  {% endif %}
+  {% for group in groups %}
+    <table class="dh-diff">
+      <caption>{{ group.title }} ({{ group.entries|length }})</caption>
+      <thead>
+        <tr>
+          <th scope="col">{% translate 'Table' %}</th>
+          <th scope="col">{% translate 'Column(s)' %}</th>
+          <th scope="col">{% translate 'Database' %}</th>
+          <th scope="col">{% translate 'Models' %}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for entry in group.entries %}
+          <tr class="{% cycle 'row1' 'row2' %}">
+            <th scope="row"><code>{{ entry.table }}</code></th>
+            <td><code>{{ entry.columns|join:", " }}</code>{% if entry.type %} ({{ entry.type }}){% endif %}</td>
+            <td><code>{{ entry.database|default_if_none:"—" }}</code></td>
+            <td><code>{{ entry.model|default_if_none:"—" }}</code></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% endfor %}
+
+  <h2 class="dh-section-heading">Website migrations</h2>
+  {% if loader_error %}
+    <p class="dh-count-warn">Could not read the migration files on disk ({{ loader_error }}).</p>
+  {% elif website_on_disk %}
+    <table class="dh-kv">
+      <caption>The <code>website</code> migration files this server has on disk.</caption>
+      <tbody>
+        <tr><th scope="row">Migration module</th>
+          <td>{% if website_on_disk.module %}<code>{{ website_on_disk.module }}</code>{% else %}disabled by settings{% endif %}</td>
+        </tr>
+        <tr><th scope="row">Directory exists</th><td>{{ website_on_disk.directory_exists|yesno:"yes,no" }}</td></tr>
+        <tr><th scope="row">Directory writable by the site</th><td>{{ website_on_disk.directory_writable|yesno:"yes,no" }}</td></tr>
+        <tr><th scope="row">Files on disk</th><td>{{ website_on_disk.on_disk|length }}</td></tr>
+        <tr><th scope="row">Recorded but not on disk</th><td>{{ website_on_disk.applied_not_on_disk|join:", "|default:"—" }}</td></tr>
+        <tr><th scope="row">On disk but not recorded</th><td>{{ website_on_disk.on_disk_unapplied|join:", "|default:"—" }}</td></tr>
+      </tbody>
+    </table>
+  {% endif %}
+
+  <table class="dh-diff">
+    <caption>Rows in <code>django_migrations</code> for <code>website</code> ({{ website_migrations|length }}). Every app's rows are in the download.</caption>
+    <thead>
+      <tr>
+        <th scope="col">{% translate 'Migration' %}</th>
+        <th scope="col">{% translate 'Applied' %}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in website_migrations %}
+        <tr class="{% cycle 'row1' 'row2' %}">
+          <th scope="row"><code>{{ row.name }}</code></th>
+          <td>{{ row.applied|default_if_none:"—" }}</td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="2">{% translate 'No website migrations are recorded.' %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endblock %}
+
+{% block extrastyle %}
+{{ block.super }}
+<style>
+  .dh-intro, .dh-note { max-width: 60em; color: #555; margin: 0 0 16px; }
+  .dh-section-heading { font-size: 15px; margin: 24px 0 8px; }
+  .dh-count { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .dh-count-ok { color: #2e7d32; }
+  .dh-count-warn { color: #b54708; }
+  .dh-kv, .dh-diff { border-collapse: collapse; margin-bottom: 16px; }
+  .dh-kv caption, .dh-diff caption {
+    caption-side: top;
+    text-align: left;
+    font-weight: 600;
+    padding: 6px 0;
+  }
+  .dh-kv th, .dh-kv td { padding: 4px 12px 4px 0; text-align: left; vertical-align: top; }
+  .dh-kv th { white-space: nowrap; font-weight: 600; }
+  .dh-diff td, .dh-diff th { vertical-align: top; }
+  .dh-diff code { white-space: pre-wrap; word-break: break-word; }
+  @media (prefers-color-scheme: dark) {
+    .dh-intro, .dh-note { color: #bbb; }
+    .dh-count-ok { color: #7bc47f; }
+    .dh-count-warn { color: #e8a14b; }
+  }
+</style>
+{% endblock %}

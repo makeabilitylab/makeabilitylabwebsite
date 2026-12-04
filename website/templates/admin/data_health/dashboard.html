@@ -87,6 +87,17 @@
     </tbody>
   </table>
 
+  {% comment %}
+    Schema report (#1492). A link only, with no counts: the report
+    introspects the whole database, so the dashboard does not run it.
+  {% endcomment %}
+  <h2 class="dh-section-heading">Database schema</h2>
+  <p class="dh-intro">
+    <a href="{% url 'admin:data_health_schema_report' %}">Schema report</a>:
+    how this server's database differs from the website models, the recorded
+    migrations, and a JSON download of the full schema (structure only, no row data).
+  </p>
+
   <h2 class="dh-section-heading">Data quality checks</h2>
   <table id="result_list">
     <thead>

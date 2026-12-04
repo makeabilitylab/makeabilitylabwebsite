@@ -118,6 +118,14 @@ class MakeabilityLabAdminSite(admin.AdminSite):
             path('data-health/',
                  self.admin_view(data_health_views.dashboard),
                  name='data_health_dashboard'),
+            # The schema report paths must precede the <slug:check_slug>
+            # routes below, which would otherwise capture 'schema' (#1492).
+            path('data-health/schema/',
+                 self.admin_view(data_health_views.schema_report),
+                 name='data_health_schema_report'),
+            path('data-health/schema/download/',
+                 self.admin_view(data_health_views.schema_report_download),
+                 name='data_health_schema_download'),
             path('data-health/<slug:check_slug>/export.csv',
                  self.admin_view(data_health_views.export_csv),
                  name='data_health_export'),

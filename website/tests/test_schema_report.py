@@ -209,10 +209,13 @@ class SchemaReportPrivacyTests(DatabaseTestCase):
         report = build_schema_report()
         for key in _walk_keys(report):
             self.assertNotRegex(key.lower(), r"host|user|password|dbname|owner|acl", msg=key)
+        # Connection details never appear as values either. (Only the
+        # distinctive ones are checked: the test user and password, "admin"
+        # and "password", are also an app label and a column name.)
         dumped = json.dumps(report)
         settings_db = connection.settings_dict
-        for value in (settings_db["PASSWORD"], settings_db["USER"]):
-            self.assertNotIn(f'"{value}"', dumped)
+        for value in (settings_db["NAME"], settings_db["HOST"]):
+            self.assertNotIn(value, dumped)
 
 
 class SchemaReportDiffTests(DatabaseTestCase):
