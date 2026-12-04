@@ -1,6 +1,6 @@
 services:
   db:
-    image: "${POSTGRES_IMAGE:-postgres}" # Can be set in rebuildanddeploy.sh, or defaults to: https://hub.docker.com/_/postgres
+    image: "${POSTGRES_IMAGE:-docker.io/library/postgres:16}" # Can be set in rebuildanddeploy.sh, or defaults to: https://hub.docker.com/_/postgres
     restart: always
     ports:
       - '127.0.0.1:8623:5432'
@@ -32,7 +32,7 @@ services:
   # Docker escalates to SIGKILL. Backgrounding the sleep and `wait`-ing on it
   # makes the trap run immediately instead.
   db-backup:
-    image: "${POSTGRES_IMAGE:-postgres}"
+    image: "${POSTGRES_IMAGE:-docker.io/library/postgres:16}"
     restart: always
     environment:
       - PGHOST=db
@@ -80,7 +80,7 @@ services:
 volumes:
   db-data:
     external: true
-    name: "makeabilitylabcswashingtonedu_${POSTGRES_VOLUME:-postgres-data}"
+    name: "makeabilitylabcswashingtonedu_${POSTGRES_VOLUME:-postgres16-data}"
   # Holds only the backup status.json that Django reads to report backup health.
   # Intentionally NOT external and NOT something CSE IT needs to back up: it is
   # disposable state, regenerated on the next backup pass. The dumps themselves
