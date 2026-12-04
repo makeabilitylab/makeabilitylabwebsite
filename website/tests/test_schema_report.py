@@ -39,8 +39,9 @@ from django.urls import resolve, reverse
 from website.admin.data_health import views as data_health_views
 from website.models import Banner, Keyword, Talk
 from website.tests.base import DatabaseTestCase, fire_deferred_constraints
-from website.utils.schema_introspection import normalize_type
+from website.utils.schema_introspection import collect_database_schema, normalize_type
 from website.utils.schema_report import (
+    diff_schemas,
     META_KEYS,
     build_schema_report,
     collect_migration_state,
@@ -418,9 +419,55 @@ class SchemaReportDiffTests(DatabaseTestCase):
         """No website field produces a check today; pin the path anyway."""
         field = Keyword._meta.get_field("keyword")
         params = dict(field.db_parameters(connection), check='"keyword" <> \'\'')
-        with mock.patch.object(type(field), "db_parameters", return_value=params):
+        # Patch this field instance only, not CharField class-wide.
+        with mock.patch.object(field, "db_parameters", return_value=params):
             entries = _diff(table="website_keyword", kind="missing_constraint")
         self.assertEqual([(e["type"], e["columns"]) for e in entries], [("check", ["keyword"])])
+
+    def test_invalid_index_does_not_match_and_is_marked(self):
+        """An invalid index (a failed CREATE INDEX CONCURRENTLY) cannot be
+        made inside a test transaction, so flip the flag in the collected
+        schema and diff that."""
+        database = collect_database_schema()
+        banner = next(t for t in database["tables"] if t["name"] == "website_banner")
+        index = next(i for i in banner["indexes"]
+                     if i["columns"] == ["project_id"] and not i["constraint"])
+        index["valid"] = False
+        entries = [e for e in diff_schemas(database) if e["table"] == "website_banner"]
+        self.assertEqual(
+            [(e["kind"], e["columns"]) for e in entries],
+            [("extra_index", ["project_id"]), ("missing_index", ["project_id"])],
+        )
+        self.assertTrue(entries[0]["database"].endswith("-- INVALID"))
+
+    def test_extra_unique_beside_djangos_shows_the_handmade_definition(self):
+        """The hand-made constraint's name sorts after Django's, so taking the
+        first definition would show Django's plain one."""
+        _sql("ALTER TABLE website_news ADD CONSTRAINT zz_legacy_u UNIQUE (slug) DEFERRABLE")
+        entries = _diff(table="website_news", kind="extra_constraint")
+        self.assertEqual([e["database"] for e in entries], ["UNIQUE (slug) DEFERRABLE"])
+
+    def test_multi_column_fk_keeps_referenced_column_order(self):
+        _sql(
+            "CREATE TABLE website_legacy_target (a integer, b integer, UNIQUE (b, a))",
+            "CREATE TABLE website_legacy_ref (x integer, y integer, "
+            "FOREIGN KEY (x, y) REFERENCES website_legacy_target (b, a))",
+        )
+        table = next(t for t in build_schema_report()["database"]["tables"]
+                     if t["name"] == "website_legacy_ref")
+        (fk,) = [c for c in table["constraints"] if c["type"] == "fk"]
+        self.assertEqual(fk["columns"], ["x", "y"])
+        self.assertEqual(fk["references"], {"table": "website_legacy_target", "columns": ["b", "a"]})
+
+    def test_fk_target_name_is_unquoted(self):
+        _sql(
+            'CREATE TABLE "website_Legacy_Mixed" (id integer PRIMARY KEY)',
+            'ALTER TABLE website_banner ADD COLUMN legacy_ref integer '
+            'REFERENCES "website_Legacy_Mixed" (id)',
+        )
+        entries = [e for e in _diff(table="website_banner", kind="extra_constraint")
+                   if e["type"] == "fk"]
+        self.assertEqual([e["database"] for e in entries], ["REFERENCES website_Legacy_Mixed.id"])
 
     def test_hash_or_descending_index_does_not_satisfy_btree(self):
         with connection.cursor() as cursor:
@@ -432,11 +479,16 @@ class SchemaReportDiffTests(DatabaseTestCase):
         for replacement in (
             "CREATE INDEX legacy_ix ON website_banner USING hash (project_id)",
             "CREATE INDEX legacy_ix ON website_banner (project_id DESC)",
+            "CREATE INDEX legacy_ix ON website_banner (project_id ASC NULLS FIRST)",
         ):
             with self.subTest(replacement):
-                _sql("SAVEPOINT s", f'DROP INDEX "{index_name}"', replacement)
-                report = build_schema_report()
-                _sql("ROLLBACK TO SAVEPOINT s")
+                _sql("SAVEPOINT s")
+                try:
+                    _sql(f'DROP INDEX "{index_name}"', replacement)
+                    report = build_schema_report()
+                finally:
+                    # Undo even on failure, so one subtest cannot break the next.
+                    _sql("ROLLBACK TO SAVEPOINT s")
                 self.assertEqual(
                     [e["columns"] for e in _diff(report, table="website_banner", kind="missing_index")],
                     [["project_id"]],
@@ -471,6 +523,7 @@ class SchemaReportDiffTests(DatabaseTestCase):
         self.assertEqual(normalize_type("time"), normalize_type("time without time zone"))
         self.assertEqual(normalize_type("time(3)"), normalize_type("time(3) without time zone"))
         self.assertNotEqual(normalize_type("time"), normalize_type("time with time zone"))
+        self.assertEqual(normalize_type("time[]"), normalize_type("time without time zone[]"))
 
     def test_shared_module_imports_only_re_and_django_db(self):
         """The startup command imports it and the entrypoint ignores that
@@ -478,7 +531,8 @@ class SchemaReportDiffTests(DatabaseTestCase):
         startup schema repair."""
         import website.utils.schema_introspection as module
 
-        tree = ast.parse(open(module.__file__).read())
+        with open(module.__file__, encoding="utf-8") as source:
+            tree = ast.parse(source.read())
         imported = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -564,6 +618,10 @@ class SchemaReportMigrationTests(DatabaseTestCase):
         self.assertIsNone(on_disk["website"]["module"])  # settings_test disables it
 
     def test_loader_failure_reports_exception_class_only(self):
+        _sql(
+            "INSERT INTO django_migrations (app, name, applied) "
+            "VALUES ('website', '0001_initial', now())"
+        )
         with mock.patch.object(
             MigrationLoader, "load_disk", side_effect=ValueError("SECRET detail /some/path"),
         ):
@@ -573,6 +631,10 @@ class SchemaReportMigrationTests(DatabaseTestCase):
         # The directory facts do not need the loader and are still reported.
         self.assertIn("directory_exists", state["on_disk"]["website"])
         self.assertIn("directory_writable", state["on_disk"]["website"])
+        # Unread files are not "missing": nothing is listed as recorded but
+        # not on disk when the files could not be read.
+        for app, info in state["on_disk"].items():
+            self.assertEqual(info["applied_not_on_disk"], [], msg=app)
 
     def test_broken_graph_still_lists_files_on_disk(self):
         """A missing dependency breaks the graph, not the file listing."""

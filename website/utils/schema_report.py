@@ -292,10 +292,15 @@ def _diff_table(model, want, have, entries, generations):
                               database='primary key', type='primary_key'))
 
     # Unique constraints, matched by their column list. Several constraints
-    # can cover the same columns, so keep every definition per key.
+    # can cover the same columns, so keep every definition per key, and let
+    # the expected constraints claim the plain ``UNIQUE (cols)`` ones (what
+    # Django creates) so an extra entry shows the hand-made definition.
     defs = defaultdict(list)
     for con in by_type['unique']:
         defs[tuple(con['columns'])].append(con['definition'])
+    for cols, found in defs.items():
+        plain = f"UNIQUE ({', '.join(cols)})"
+        found.sort(key=lambda d: d == plain)  # plain ones last; extras pop first
     missing, extra = _counter_diff([tuple(u) for u in want['unique']],
                                    [tuple(c['columns']) for c in by_type['unique']])
     for cols in missing:
@@ -350,21 +355,26 @@ def _diff_table(model, want, have, entries, generations):
 
     # Indexes that do not back a constraint, matched by what they cover and
     # how: columns, operator classes, uniqueness, predicate, access method,
-    # sort direction and validity. Django creates valid, ascending btree
-    # indexes; anything else on the same columns is reported, not matched.
+    # sort direction, nulls ordering and validity. Django creates valid,
+    # ascending, NULLS LAST btree indexes; anything else on the same columns
+    # is reported, not matched.
     def key(columns, opclasses, unique=False, predicate=None, method='btree',
-            descending=None, valid=True):
+            descending=None, nulls_first=None, valid=True):
+        default = [False] * len(opclasses)
         return (tuple(columns), tuple(o or '' for o in opclasses), unique, predicate or '',
-                method, tuple(descending or [False] * len(opclasses)), valid)
+                method, tuple(descending or default), tuple(nulls_first or default), valid)
 
     def db_key(index):
         return key(index['columns'], index['opclasses'], index['unique'], index['predicate'],
-                   index['method'], index['descending'], index['valid'])
+                   index['method'], index['descending'], index['nulls_first'], index['valid'])
 
     db_indexes = [i for i in have['indexes'] if not i['constraint'] and not i['primary']]
     defs = defaultdict(list)
     for index in db_indexes:
-        defs[db_key(index)].append(index['definition'])
+        # pg_get_indexdef never says INVALID (e.g. a failed CREATE INDEX
+        # CONCURRENTLY), so say it here.
+        suffix = '' if index['valid'] else ' -- INVALID'
+        defs[db_key(index)].append(index['definition'] + suffix)
     missing, extra = _counter_diff(
         [key(i['columns'], i['opclasses']) for i in want['indexes']],
         [db_key(i) for i in db_indexes],

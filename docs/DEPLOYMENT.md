@@ -435,7 +435,8 @@ What the diff does **not** compare (the raw definitions are in the download):
 a foreign key's `ON DELETE` action, deferrability and `NOT VALID` state, and
 index `INCLUDE` columns beyond reporting the index as different. Indexes are
 matched on columns, operator class, uniqueness, predicate, access method,
-sort direction and validity.
+sort direction, nulls ordering and validity; an invalid index is marked
+`-- INVALID` in its entry.
 
 One entry is expected on servers where `fix_sortedm2m_columns` repaired a
 sortedm2m through table: that command adds `sort_value` with `DEFAULT 0`, so

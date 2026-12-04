@@ -54,13 +54,16 @@ def normalize_type(db_type):
     False
     >>> normalize_type('time') == normalize_type('time without time zone')
     True
+    >>> normalize_type('time[]') == normalize_type('time without time zone[]')
+    True
     """
     t = db_type.lower().strip()
     t = re.sub(r'\s*,\s*', ',', t)
     t = re.sub(r'^varchar\b', 'character varying', t)
     t = re.sub(r'^char\b', 'character', t)
-    # Django's TimeField says ``time``; format_type() says the long form.
-    t = re.sub(r'^time(\(\d+\))?$', r'time\1 without time zone', t)
+    # Django's TimeField says ``time``; format_type() says the long form
+    # (``time without time zone[]`` for an array).
+    t = re.sub(r'^time(\(\d+\))?((?:\[\])*)$', r'time\1 without time zone\2', t)
     return t
 
 
@@ -153,7 +156,7 @@ WHERE n.nspname = %s AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.atti
 
 _CONSTRAINTS_SQL = """
 SELECT con.conrelid, con.conname, con.contype, con.conkey,
-       CASE WHEN con.confrelid <> 0 THEN con.confrelid::regclass::text END,
+       CASE WHEN fn.nspname = %s THEN fc.relname ELSE fn.nspname || '.' || fc.relname END,
        ARRAY(SELECT fa.attname::text
              FROM pg_catalog.pg_attribute fa
              WHERE fa.attrelid = con.confrelid AND fa.attnum = ANY (con.confkey)
@@ -163,6 +166,8 @@ SELECT con.conrelid, con.conname, con.contype, con.conkey,
 FROM pg_catalog.pg_constraint con
 JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_catalog.pg_class fc ON fc.oid = con.confrelid
+LEFT JOIN pg_catalog.pg_namespace fn ON fn.oid = fc.relnamespace
 WHERE n.nspname = %s AND c.relkind IN ('r', 'p')
 """
 
@@ -214,7 +219,7 @@ def collect_database_schema():
 
     Structure only: names, types, nullability, defaults, identity/serial,
     collations, constraints (with ``pg_get_constraintdef``) and indexes (with
-    ``pg_get_indexdef``, access method, DESC flags and validity). A column's
+    ``pg_get_indexdef``, access method, DESC and NULLS FIRST flags, validity). A column's
     ``position`` is its rank among the live columns, not its ``attnum``. An
     index's ``constraint`` names the primary key, unique or exclusion
     constraint it implements, never a foreign key that merely relies on it.
@@ -257,14 +262,15 @@ def collect_database_schema():
 
     backing = {}  # index oid -> name of the constraint it backs
     for (relid, name, contype, conkey, ref_table, ref_columns, deferrable, deferred,
-         definition, conindid) in _fetch(_CONSTRAINTS_SQL, [SCHEMA]):
+         definition, conindid) in _fetch(_CONSTRAINTS_SQL, [SCHEMA, SCHEMA]):
         # Only these constraint kinds own their index. A foreign key's
         # conindid is the index on the *referenced* table that it relies on.
         if conindid and contype in ('p', 'u', 'x'):
             backing[conindid] = name
         references = None
         if contype == 'f':
-            # regclass::text is schema-qualified only outside the search path.
+            # Unquoted names, qualified with the schema only outside public
+            # (not regclass::text, which quotes and follows search_path).
             references = {'table': ref_table, 'columns': list(ref_columns)}
         tables[relid]['constraints'].append({
             'name': name,
@@ -291,8 +297,9 @@ def collect_database_schema():
             'columns': column_names(relid, indkey),
             'opclasses': classes,
             'method': method,
-            # Bit 1 of each indoption entry is DESC (key columns only).
+            # indoption bits per key column: 1 is DESC, 2 is NULLS FIRST.
             'descending': [bool(o & 1) for o in (indoption or [])[:key_count]],
+            'nulls_first': [bool(o & 2) for o in (indoption or [])[:key_count]],
             'valid': valid,
             'unique': unique,
             'primary': primary,
