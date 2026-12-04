@@ -431,6 +431,22 @@ every app's `django_migrations` rows and the migration names on disk. Versions
 are under `meta`, so two servers' files can be compared with any JSON diff tool
 outside that key.
 
+What the diff does **not** compare (the raw definitions are in the download):
+a foreign key's `ON DELETE` action, deferrability and `NOT VALID` state, and
+index `INCLUDE` columns beyond reporting the index as different. Indexes are
+matched on columns, operator class, uniqueness, predicate, access method,
+sort direction and validity.
+
+One entry is expected on servers where `fix_sortedm2m_columns` repaired a
+sortedm2m through table: that command adds `sort_value` with `DEFAULT 0`, so
+each such table shows a `default` entry for `sort_value` (database `0`). It is
+accurate and harmless.
+
+If the migration files cannot be read at all, the page says so (and the JSON
+has `migrations.loader_error`, an exception class); the directory facts are
+still shown. A broken dependency graph does not count: the files are listed
+without building it.
+
 It contains **no row data**, but column defaults, check definitions and index
 predicates are SQL and can contain literal values. **Read the file before
 attaching it anywhere public**, such as a GitHub issue.
