@@ -52,11 +52,15 @@ def normalize_type(db_type):
     True
     >>> normalize_type('varchar(50)') == normalize_type('character varying')
     False
+    >>> normalize_type('time') == normalize_type('time without time zone')
+    True
     """
     t = db_type.lower().strip()
     t = re.sub(r'\s*,\s*', ',', t)
     t = re.sub(r'^varchar\b', 'character varying', t)
     t = re.sub(r'^char\b', 'character', t)
+    # Django's TimeField says ``time``; format_type() says the long form.
+    t = re.sub(r'^time(\(\d+\))?$', r'time\1 without time zone', t)
     return t
 
 
@@ -149,7 +153,12 @@ WHERE n.nspname = %s AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.atti
 
 _CONSTRAINTS_SQL = """
 SELECT con.conrelid, con.conname, con.contype, con.conkey,
-       con.confrelid, con.confkey, con.condeferrable, con.condeferred,
+       CASE WHEN con.confrelid <> 0 THEN con.confrelid::regclass::text END,
+       ARRAY(SELECT fa.attname::text
+             FROM pg_catalog.pg_attribute fa
+             WHERE fa.attrelid = con.confrelid AND fa.attnum = ANY (con.confkey)
+             ORDER BY array_position(con.confkey, fa.attnum)),
+       con.condeferrable, con.condeferred,
        pg_get_constraintdef(con.oid), con.conindid
 FROM pg_catalog.pg_constraint con
 JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
@@ -159,12 +168,14 @@ WHERE n.nspname = %s AND c.relkind IN ('r', 'p')
 
 _INDEXES_SQL = """
 SELECT i.indrelid, ic.relname, i.indisunique, i.indisprimary,
-       i.indkey::int2[], i.indclass::oid[],
+       i.indkey::int2[], i.indclass::oid[], i.indoption::int2[],
+       am.amname, i.indisvalid,
        pg_get_indexdef(i.indexrelid),
        pg_get_expr(i.indpred, i.indrelid),
        i.indexrelid
 FROM pg_catalog.pg_index i
 JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
+JOIN pg_catalog.pg_am am ON am.oid = ic.relam
 JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = %s AND c.relkind IN ('r', 'p')
@@ -203,7 +214,11 @@ def collect_database_schema():
 
     Structure only: names, types, nullability, defaults, identity/serial,
     collations, constraints (with ``pg_get_constraintdef``) and indexes (with
-    ``pg_get_indexdef``). No owners, ACLs, sizes, comments, row counts or
+    ``pg_get_indexdef``, access method, DESC flags and validity). A column's
+    ``position`` is its rank among the live columns, not its ``attnum``. An
+    index's ``constraint`` names the primary key, unique or exclusion
+    constraint it implements, never a foreign key that merely relies on it.
+    No owners, ACLs, sizes, comments, row counts or
     sequence values. Defaults, check definitions and index predicates are DDL,
     but hand-written ones can contain literals.
 
@@ -226,7 +241,7 @@ def collect_database_schema():
         attnames[(relid, attnum)] = name
         tables[relid]['columns'].append({
             'name': name,
-            'position': attnum,
+            'position': attnum,  # replaced by a 1-based rank below
             'type': db_type,
             'nullable': nullable,
             'default': default,
@@ -241,16 +256,16 @@ def collect_database_schema():
                 for n in (attnums or [])]
 
     backing = {}  # index oid -> name of the constraint it backs
-    for (relid, name, contype, conkey, confrelid, confkey, deferrable, deferred,
+    for (relid, name, contype, conkey, ref_table, ref_columns, deferrable, deferred,
          definition, conindid) in _fetch(_CONSTRAINTS_SQL, [SCHEMA]):
-        if conindid:
+        # Only these constraint kinds own their index. A foreign key's
+        # conindid is the index on the *referenced* table that it relies on.
+        if conindid and contype in ('p', 'u', 'x'):
             backing[conindid] = name
         references = None
         if contype == 'f':
-            references = {
-                'table': table_names.get(confrelid, '(outside public)'),
-                'columns': column_names(confrelid, confkey),
-            }
+            # regclass::text is schema-qualified only outside the search path.
+            references = {'table': ref_table, 'columns': list(ref_columns)}
         tables[relid]['constraints'].append({
             'name': name,
             'type': CONSTRAINT_TYPES.get(contype, contype),
@@ -262,18 +277,23 @@ def collect_database_schema():
         })
 
     opclasses = {oid: (name, default) for oid, name, default in _fetch(_OPCLASSES_SQL)}
-    for (relid, name, unique, primary, indkey, indclass, definition, predicate,
-         indexrelid) in _fetch(_INDEXES_SQL, [SCHEMA]):
+    for (relid, name, unique, primary, indkey, indclass, indoption, method, valid,
+         definition, predicate, indexrelid) in _fetch(_INDEXES_SQL, [SCHEMA]):
         # Name an operator class only when it is not the type's default
         # (e.g. varchar_pattern_ops on Django's ``_like`` indexes).
         classes = []
         for oid in indclass or []:
             opname, is_default = opclasses.get(oid, (None, True))
             classes.append(None if is_default else opname)
+        key_count = len(indclass or [])  # INCLUDE columns have no opclass
         tables[relid]['indexes'].append({
             'name': name,
             'columns': column_names(relid, indkey),
             'opclasses': classes,
+            'method': method,
+            # Bit 1 of each indoption entry is DESC (key columns only).
+            'descending': [bool(o & 1) for o in (indoption or [])[:key_count]],
+            'valid': valid,
             'unique': unique,
             'primary': primary,
             'predicate': predicate,
@@ -283,6 +303,10 @@ def collect_database_schema():
 
     for table in tables.values():
         table['columns'].sort(key=lambda c: c['position'])
+        # Rank rather than attnum, so a column dropped and re-added on one
+        # server does not make two servers' files differ.
+        for rank, column in enumerate(table['columns'], start=1):
+            column['position'] = rank
         table['constraints'].sort(key=lambda c: c['name'])
         table['indexes'].sort(key=lambda i: i['name'])
 

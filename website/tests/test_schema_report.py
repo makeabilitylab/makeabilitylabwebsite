@@ -18,7 +18,9 @@ Drift is created with raw DDL inside ``DatabaseTestCase``'s transaction.
 PostgreSQL DDL is transactional, so it rolls back with the test.
 """
 
+import ast
 import json
+import logging
 import os
 import re
 import tempfile
@@ -27,6 +29,8 @@ from unittest import mock
 from django.contrib.auth.models import Group, User
 from django.core.management import call_command
 from django.db import connection, models
+from django.db.migrations.exceptions import NodeNotFoundError
+from django.db.migrations.loader import MigrationLoader
 from django.http import HttpResponse
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
@@ -35,6 +39,7 @@ from django.urls import resolve, reverse
 from website.admin.data_health import views as data_health_views
 from website.models import Banner, Keyword, Talk
 from website.tests.base import DatabaseTestCase, fire_deferred_constraints
+from website.utils.schema_introspection import normalize_type
 from website.utils.schema_report import (
     META_KEYS,
     build_schema_report,
@@ -114,6 +119,19 @@ class SchemaReportAccessTests(DatabaseTestCase):
         self.client.force_login(self.superuser)
         resp = self.client.get(reverse("admin:data_health_dashboard"))
         self.assertContains(resp, f'href="{reverse(PAGE)}"')
+
+    def test_difference_count_matches_rows_shown(self):
+        """The pk_generation summary is one diff entry but one row per style."""
+        _sql(
+            "ALTER TABLE website_keyword ALTER COLUMN id DROP IDENTITY",
+            "ALTER TABLE website_sponsor ALTER COLUMN id DROP IDENTITY",
+            "CREATE SEQUENCE legacy_seq",
+            "ALTER TABLE website_sponsor ALTER COLUMN id SET DEFAULT nextval('legacy_seq'::regclass)",
+        )
+        self.client.force_login(self.superuser)
+        resp = self.client.get(reverse(PAGE))
+        self.assertEqual(len(_diff(kind="pk_generation")), 1)
+        self.assertEqual(resp.context["diff_count"], 2)
 
     def test_page_shows_drift_and_download_link(self):
         _sql("ALTER TABLE website_talk ALTER COLUMN talk_type TYPE varchar")
@@ -209,13 +227,21 @@ class SchemaReportPrivacyTests(DatabaseTestCase):
         report = build_schema_report()
         for key in _walk_keys(report):
             self.assertNotRegex(key.lower(), r"host|user|password|dbname|owner|acl", msg=key)
-        # Connection details never appear as values either. (Only the
-        # distinctive ones are checked: the test user and password, "admin"
-        # and "password", are also an app label and a column name.)
-        dumped = json.dumps(report)
-        settings_db = connection.settings_dict
-        for value in (settings_db["NAME"], settings_db["HOST"]):
-            self.assertNotIn(value, dumped)
+        # The key check and the meta allowlist are the real guard. As a
+        # value check, only the database name is distinctive enough: the
+        # host is "db" in local dev, and the test user and password ("admin",
+        # "password") are also an app label and a column name.
+        self.assertNotIn(connection.settings_dict["NAME"], json.dumps(report))
+
+    def test_download_is_never_logged(self):
+        """debug.log is under web-served media, so the report must not reach it."""
+        # Patch Logger._log rather than use assertNoLogs: the project's
+        # loggers do not all propagate to the root logger.
+        self.client.force_login(self.superuser)
+        with mock.patch.object(logging.Logger, "_log", autospec=True) as log:
+            resp = self.client.get(reverse(DOWNLOAD))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(log.call_args_list, [])
 
 
 class SchemaReportDiffTests(DatabaseTestCase):
@@ -357,6 +383,110 @@ class SchemaReportDiffTests(DatabaseTestCase):
         self.assertEqual(entries[0]["database"], "website_keyword.id")
         self.assertEqual(entries[0]["model"], "website_project.id")
 
+    def test_each_index_constraint_is_on_its_own_table(self):
+        """A foreign key relies on the referenced table's index but does not
+        own it; only the PK/unique/exclusion constraint it implements does."""
+        report = build_schema_report()
+        for table in report["database"]["tables"]:
+            own = {c["name"] for c in table["constraints"]}
+            for index in table["indexes"]:
+                if index["constraint"]:
+                    self.assertIn(index["constraint"], own, msg=(table["name"], index["name"]))
+
+    def test_unique_index_referenced_by_fk_is_still_extra(self):
+        _sql(
+            "CREATE UNIQUE INDEX legacy_title_uq ON website_banner (title)",
+            "CREATE TABLE website_r1ref (t varchar(255) REFERENCES website_banner (title))",
+        )
+        extra = _diff(table="website_banner", kind="extra_index")
+        self.assertEqual([e["columns"] for e in extra], [["title"]])
+
+    def test_constraints_on_same_columns_keep_their_own_definitions(self):
+        _sql(
+            "ALTER TABLE website_banner ADD CONSTRAINT legacy_c1 CHECK (id >= 0)",
+            "ALTER TABLE website_banner ADD CONSTRAINT legacy_c2 CHECK (id <= 100000)",
+            "ALTER TABLE website_banner ADD CONSTRAINT legacy_u1 UNIQUE (title)",
+            "ALTER TABLE website_banner ADD CONSTRAINT legacy_u2 UNIQUE (title) DEFERRABLE",
+        )
+        entries = _diff(table="website_banner", kind="extra_constraint")
+        checks = sorted(e["database"] for e in entries if e["type"] == "check")
+        uniques = sorted(e["database"] for e in entries if e["type"] == "unique")
+        self.assertEqual(checks, ["CHECK ((id <= 100000))", "CHECK ((id >= 0))"])
+        self.assertEqual(uniques, ["UNIQUE (title)", "UNIQUE (title) DEFERRABLE"])
+
+    def test_expected_check_constraint_is_derived(self):
+        """No website field produces a check today; pin the path anyway."""
+        field = Keyword._meta.get_field("keyword")
+        params = dict(field.db_parameters(connection), check='"keyword" <> \'\'')
+        with mock.patch.object(type(field), "db_parameters", return_value=params):
+            entries = _diff(table="website_keyword", kind="missing_constraint")
+        self.assertEqual([(e["type"], e["columns"]) for e in entries], [("check", ["keyword"])])
+
+    def test_hash_or_descending_index_does_not_satisfy_btree(self):
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT indexname FROM pg_indexes WHERE tablename = 'website_banner' "
+                "AND indexdef LIKE '%(project_id)%'"
+            )
+            (index_name,) = cursor.fetchone()
+        for replacement in (
+            "CREATE INDEX legacy_ix ON website_banner USING hash (project_id)",
+            "CREATE INDEX legacy_ix ON website_banner (project_id DESC)",
+        ):
+            with self.subTest(replacement):
+                _sql("SAVEPOINT s", f'DROP INDEX "{index_name}"', replacement)
+                report = build_schema_report()
+                _sql("ROLLBACK TO SAVEPOINT s")
+                self.assertEqual(
+                    [e["columns"] for e in _diff(report, table="website_banner", kind="missing_index")],
+                    [["project_id"]],
+                )
+                self.assertEqual(
+                    [e["columns"] for e in _diff(report, table="website_banner", kind="extra_index")],
+                    [["project_id"]],
+                )
+
+    def test_fk_to_another_schema_names_its_target(self):
+        _sql(
+            "CREATE SCHEMA legacy_other",
+            "CREATE TABLE legacy_other.t (id integer PRIMARY KEY)",
+            "ALTER TABLE website_banner ADD COLUMN legacy_ref integer REFERENCES legacy_other.t (id)",
+        )
+        entries = [e for e in _diff(table="website_banner", kind="extra_constraint")
+                   if e["type"] == "fk"]
+        self.assertEqual([e["database"] for e in entries], ["REFERENCES legacy_other.t.id"])
+
+    def test_column_position_is_a_rank_not_attnum(self):
+        _sql(
+            "ALTER TABLE website_keyword ADD COLUMN legacy_gone integer",
+            "ALTER TABLE website_keyword DROP COLUMN legacy_gone",
+            "ALTER TABLE website_keyword ADD COLUMN legacy_new integer",
+        )
+        table = next(t for t in build_schema_report()["database"]["tables"]
+                     if t["name"] == "website_keyword")
+        positions = [c["position"] for c in table["columns"]]
+        self.assertEqual(positions, list(range(1, len(positions) + 1)))
+
+    def test_normalize_type_equates_time_spellings(self):
+        self.assertEqual(normalize_type("time"), normalize_type("time without time zone"))
+        self.assertEqual(normalize_type("time(3)"), normalize_type("time(3) without time zone"))
+        self.assertNotEqual(normalize_type("time"), normalize_type("time with time zone"))
+
+    def test_shared_module_imports_only_re_and_django_db(self):
+        """The startup command imports it and the entrypoint ignores that
+        command's exit status, so an import error would silently stop the
+        startup schema repair."""
+        import website.utils.schema_introspection as module
+
+        tree = ast.parse(open(module.__file__).read())
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported |= {alias.name for alias in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                imported.add(node.module)
+        self.assertEqual(imported, {"re", "django.db"})
+
     def test_unhandled_model_construct_is_reported_unsupported(self):
         check = models.CheckConstraint(condition=models.Q(id__gte=0), name="legacy_check")
         with mock.patch.object(Keyword._meta, "constraints", [check]):
@@ -434,10 +564,30 @@ class SchemaReportMigrationTests(DatabaseTestCase):
         self.assertIsNone(on_disk["website"]["module"])  # settings_test disables it
 
     def test_loader_failure_reports_exception_class_only(self):
-        with mock.patch(
-            "website.utils.schema_report.MigrationLoader",
-            side_effect=ValueError("SECRET detail /some/path"),
+        with mock.patch.object(
+            MigrationLoader, "load_disk", side_effect=ValueError("SECRET detail /some/path"),
         ):
             state = collect_migration_state()
-        self.assertEqual(state["on_disk"], {"error": "ValueError"})
+        self.assertEqual(state["loader_error"], "ValueError")
         self.assertNotIn("SECRET", json.dumps(state))
+        # The directory facts do not need the loader and are still reported.
+        self.assertIn("directory_exists", state["on_disk"]["website"])
+        self.assertIn("directory_writable", state["on_disk"]["website"])
+
+    def test_broken_graph_still_lists_files_on_disk(self):
+        """A missing dependency breaks the graph, not the file listing."""
+        with mock.patch.object(
+            MigrationLoader, "build_graph", side_effect=NodeNotFoundError("x", ("a", "b")),
+        ):
+            state = collect_migration_state()
+        self.assertIsNone(state["loader_error"])
+        self.assertIn("0001_initial", state["on_disk"]["auth"]["on_disk"])
+        self.assertIn("directory_exists", state["on_disk"]["website"])
+
+    def test_page_shows_directory_facts_after_loader_error(self):
+        user = User.objects.create_superuser("root", "r@example.com", "pw")
+        self.client.force_login(user)
+        with mock.patch.object(MigrationLoader, "load_disk", side_effect=ValueError("x")):
+            resp = self.client.get(reverse(PAGE))
+        self.assertContains(resp, "Could not read the migration files on disk (ValueError)")
+        self.assertContains(resp, "Directory writable by the site")

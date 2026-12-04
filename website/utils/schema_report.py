@@ -30,8 +30,8 @@ Data Health (``website/admin/data_health/views.py``).
     construct this module cannot derive; never skipped silently). Indexes
     and constraints are matched by what they cover, not by name.
 ``migrations``
-    ``django_migrations`` rows for all apps, and per-app migration names on
-    disk.
+    ``django_migrations`` rows for all apps, per-app migration names on
+    disk, and ``loader_error`` (an exception class, or None).
 
 Structure only: apart from ``django_migrations``, every query reads the
 PostgreSQL catalogs, never a user table, and nothing is written anywhere.
@@ -291,25 +291,32 @@ def _diff_table(model, want, have, entries, generations):
         entries.append(_entry(table, 'extra_constraint', cols,
                               database='primary key', type='primary_key'))
 
-    # Unique constraints, matched by their column list.
-    defs = {tuple(c['columns']): c['definition'] for c in by_type['unique']}
+    # Unique constraints, matched by their column list. Several constraints
+    # can cover the same columns, so keep every definition per key.
+    defs = defaultdict(list)
+    for con in by_type['unique']:
+        defs[tuple(con['columns'])].append(con['definition'])
     missing, extra = _counter_diff([tuple(u) for u in want['unique']],
                                    [tuple(c['columns']) for c in by_type['unique']])
     for cols in missing:
         if present(cols):
             entries.append(_entry(table, 'missing_constraint', cols, model='UNIQUE', type='unique'))
     for cols in extra:
-        entries.append(_entry(table, 'extra_constraint', cols, database=defs[cols], type='unique'))
+        entries.append(_entry(table, 'extra_constraint', cols, database=defs[cols].pop(0),
+                              type='unique'))
 
     # Check constraints, matched by the columns they mention.
-    defs = {tuple(sorted(c['columns'])): c['definition'] for c in by_type['check']}
+    defs = defaultdict(list)
+    for con in by_type['check']:
+        defs[tuple(sorted(con['columns']))].append(con['definition'])
     missing, extra = _counter_diff([tuple(sorted(c)) for c in want['checks']],
                                    [tuple(sorted(c['columns'])) for c in by_type['check']])
     for cols in missing:
         if present(cols):
             entries.append(_entry(table, 'missing_constraint', cols, model='CHECK', type='check'))
     for cols in extra:
-        entries.append(_entry(table, 'extra_constraint', cols, database=defs[cols], type='check'))
+        entries.append(_entry(table, 'extra_constraint', cols, database=defs[cols].pop(0),
+                              type='check'))
 
     # Foreign keys, matched by column; a different target is fk_target.
     db_fks = defaultdict(list)
@@ -341,18 +348,26 @@ def _diff_table(model, want, have, entries, generations):
             entries.append(_entry(table, 'extra_constraint', con['columns'],
                                   database=con['definition'], type=kind))
 
-    # Indexes that do not back a constraint, matched by what they cover.
-    def key(columns, opclasses, unique=False, predicate=None):
-        return (tuple(columns), tuple(o or '' for o in opclasses), unique, predicate or '')
+    # Indexes that do not back a constraint, matched by what they cover and
+    # how: columns, operator classes, uniqueness, predicate, access method,
+    # sort direction and validity. Django creates valid, ascending btree
+    # indexes; anything else on the same columns is reported, not matched.
+    def key(columns, opclasses, unique=False, predicate=None, method='btree',
+            descending=None, valid=True):
+        return (tuple(columns), tuple(o or '' for o in opclasses), unique, predicate or '',
+                method, tuple(descending or [False] * len(opclasses)), valid)
+
+    def db_key(index):
+        return key(index['columns'], index['opclasses'], index['unique'], index['predicate'],
+                   index['method'], index['descending'], index['valid'])
 
     db_indexes = [i for i in have['indexes'] if not i['constraint'] and not i['primary']]
-    defs = {}
+    defs = defaultdict(list)
     for index in db_indexes:
-        defs.setdefault(key(index['columns'], index['opclasses'],
-                            index['unique'], index['predicate']), []).append(index['definition'])
+        defs[db_key(index)].append(index['definition'])
     missing, extra = _counter_diff(
         [key(i['columns'], i['opclasses']) for i in want['indexes']],
-        [key(i['columns'], i['opclasses'], i['unique'], i['predicate']) for i in db_indexes],
+        [db_key(i) for i in db_indexes],
     )
     for k in missing:
         if present(k[0]):
@@ -408,15 +423,19 @@ def diff_schemas(database, model_list=None):
 # -- migrations ---------------------------------------------------------------------
 
 def collect_migration_state():
-    """Return ``{'recorded': [...], 'on_disk': {...}}``.
+    """Return ``{'recorded': [...], 'on_disk': {...}, 'loader_error': ...}``.
 
     ``recorded`` is every ``django_migrations`` row (``app``, ``name``,
     ``applied`` as ISO 8601), sorted by app then name. ``on_disk`` maps each
     app to its migration module, the names on disk, and the applied/on-disk
-    differences; for ``website`` it also says whether the migrations
-    directory exists and is writable by this process. If the loader fails
-    (a broken on-disk history), ``on_disk`` is ``{'error': <exception
-    class>}``: the message is left out because it can quote file contents.
+    differences; ``on_disk['website']`` also says whether the migrations
+    directory exists and is writable by this process.
+
+    The files are read with ``load_disk()`` only, without building the
+    dependency graph, so a broken history (a missing dependency, say) still
+    lists every file. If reading them fails anyway, ``loader_error`` is the
+    exception class and the names are left empty: the message is left out
+    because it can quote file contents. Otherwise ``loader_error`` is None.
     """
     with connection.cursor() as cursor:
         cursor.execute("SELECT to_regclass('django_migrations') IS NOT NULL")
@@ -430,13 +449,16 @@ def collect_migration_state():
         for app, name, applied in rows
     ]
 
+    disk = defaultdict(set)
+    loader_error = None
     try:
-        loader = MigrationLoader(None, ignore_no_migrations=True)
-        disk = defaultdict(set)
+        loader = MigrationLoader(None, load=False, ignore_no_migrations=True)
+        loader.load_disk()
         for app, name in loader.disk_migrations:
             disk[app].add(name)
     except Exception as exc:  # a broken history is a finding, not a 500
-        return {'recorded': recorded, 'on_disk': {'error': type(exc).__name__}}
+        loader_error = type(exc).__name__
+        disk.clear()
 
     applied = defaultdict(set)
     for row in recorded:
@@ -451,7 +473,7 @@ def collect_migration_state():
         on_disk[app] = {
             'module': module,
             'on_disk': sorted(disk[app]),
-            'applied_not_on_disk': sorted(applied[app] - disk[app]),
+            'applied_not_on_disk': [] if loader_error else sorted(applied[app] - disk[app]),
             'on_disk_unapplied': sorted(disk[app] - applied[app]),
         }
 
@@ -460,7 +482,7 @@ def collect_migration_state():
     on_disk[APP_LABEL]['directory_writable'] = (
         os.path.isdir(directory) and os.access(directory, os.W_OK)
     )
-    return {'recorded': recorded, 'on_disk': on_disk}
+    return {'recorded': recorded, 'on_disk': on_disk, 'loader_error': loader_error}
 
 
 # -- whole report ---------------------------------------------------------------------

@@ -83,8 +83,9 @@
 
   <h2 class="dh-section-heading">Website migrations</h2>
   {% if loader_error %}
-    <p class="dh-count-warn">Could not read the migration files on disk ({{ loader_error }}).</p>
-  {% elif website_on_disk %}
+    <p class="dh-count-warn">Could not read the migration files on disk ({{ loader_error }}), so the file counts below are empty.</p>
+  {% endif %}
+  {% if website_on_disk %}
     <table class="dh-kv">
       <caption>The <code>website</code> migration files this server has on disk.</caption>
       <tbody>

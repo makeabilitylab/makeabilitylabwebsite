@@ -126,13 +126,15 @@ def schema_report(request):
     context.update({
         'meta': report['meta'],
         'groups': groups,
-        'diff_count': len(report['diff']),
+        # Count the rows the page shows: the pk_generation summary entry
+        # becomes one row per generation style.
+        'diff_count': sum(len(group['entries']) for group in groups),
         'table_count': len(report['database']['tables']),
         'model_table_count': len(report['models']['tables']),
         'website_migrations': [r for r in report['migrations']['recorded']
                                if r['app'] == 'website'],
         'website_on_disk': report['migrations']['on_disk'].get('website'),
-        'loader_error': report['migrations']['on_disk'].get('error'),
+        'loader_error': report['migrations']['loader_error'],
     })
     return render(request, 'admin/data_health/schema_report.html', context)
 
