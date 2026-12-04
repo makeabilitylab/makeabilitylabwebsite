@@ -13,7 +13,7 @@ name: Security audit
 # merge or a deploy. It also runs on PRs that change what goes into the image,
 # so a dependency PR shows its effect before it merges.
 #
-# Known false positives are listed, with reasons, in .trivyignore.
+# Known false positives are listed, with reasons, in .trivyignore.yaml.
 #
 # Dependabot can't see versions pinned in run: lines, so the pip-audit and
 # Trivy pins below must be bumped by hand (Trivy: update the tag and digest
@@ -29,7 +29,7 @@ on:
     paths:
       - "requirements*.txt"
       - "Dockerfile"
-      - ".trivyignore"
+      - ".trivyignore.yaml"
       - ".github/workflows/audit.yml"
 
 permissions:
@@ -101,10 +101,10 @@ jobs:
         run: |
           set -o pipefail
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            -v "$PWD/.trivyignore:/trivy/.trivyignore:ro" \
+            -v "$PWD/.trivyignore.yaml:/trivy/.trivyignore.yaml:ro" \
             aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
             image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
-            --ignorefile /trivy/.trivyignore \
+            --ignorefile /trivy/.trivyignore.yaml \
             --exit-code 1 --format table makelab_image:audit \
             | tee trivy.txt
       # Skipped when the build failed (that step already made the job red).

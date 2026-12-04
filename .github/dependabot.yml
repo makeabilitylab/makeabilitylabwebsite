@@ -2,8 +2,9 @@
 #
 # Security *alerts* and security-update PRs are a repository setting and
 # already on; this file adds *version* updates, so a new release (e.g. a Django
-# security patch) shows up as a PR within a day, even before vulnerability
-# databases list it. On 2026-12-03, a day after Django 5.2.20 shipped seven CVE
+# security patch) shows up as a PR by the next weekday morning, even before
+# vulnerability databases list it. (Dependabot's "daily" means Monday to
+# Friday, so a release after 6 AM Pacific on Friday arrives Monday.) On 2026-12-03, a day after Django 5.2.20 shipped seven CVE
 # fixes, OSV still listed no vulnerabilities for 5.2.19. That is why pip runs
 # daily; the base image and Actions change less often.
 #
@@ -38,7 +39,7 @@ updates:
       # Dependabot's normalised names (factory_boy -> factory-boy).
       test-tools:
         applies-to: version-updates
-        patterns: ["faker", "factory*boy", "playwright", "coverage"]
+        patterns: ["faker", "factory-boy", "playwright", "coverage"]
       # django-prose-editor 0.28+ requires django-js-asset 5+, and 0.26 breaks
       # on js-asset 5+, so the two only move together.
       prose-editor:
@@ -50,7 +51,7 @@ updates:
       patch-updates:
         applies-to: version-updates
         update-types: ["patch"]
-        exclude-patterns: ["faker", "factory*boy", "playwright", "coverage",
+        exclude-patterns: ["faker", "factory-boy", "playwright", "coverage",
                            "django-prose-editor", "django-js-asset"]
     ignore:
       - dependency-name: "django"
