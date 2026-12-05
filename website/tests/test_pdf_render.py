@@ -60,7 +60,33 @@ def build_pdf(page_streams):
         objects[page_id] = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
                             b"/Contents %d 0 R /Resources << >> >>" % (PAGE_W, PAGE_H, page_id + 1))
         objects[page_id + 1] = b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream"
+    return assemble_pdf(objects)
 
+
+def build_deep_page_tree_pdf(depth):
+    """Return a one-page PDF whose page sits under ``depth`` nested /Pages nodes.
+
+    pypdf opens it without complaint and only fails when it walks the page
+    tree, which it refuses to do past 100 levels (LimitReachedError).
+
+    Example:
+        >>> len(build_deep_page_tree_pdf(110)) > 10_000
+        True
+    """
+    objects = {1: b"<< /Type /Catalog /Pages 2 0 R >>"}
+    for i in range(depth):
+        num = 2 + i
+        parent = b" /Parent %d 0 R" % (num - 1) if i else b""
+        objects[num] = b"<< /Type /Pages /Kids [%d 0 R] /Count 1%s >>" % (num + 1, parent)
+    leaf = 2 + depth
+    objects[leaf] = (b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %d %d] >>"
+                     % (leaf - 1, PAGE_W, PAGE_H))
+    return assemble_pdf(objects)
+
+
+def assemble_pdf(objects):
+    """Serialize ``{object number: object body}`` into PDF bytes with a correct
+    xref table and a trailer whose /Root is object 1."""
     out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
     offsets = {}
     for num in sorted(objects):
@@ -217,7 +243,24 @@ class PdfPageCountTests(SimpleTestCase):
         foo = pdf.replace(b"/Root 1 0 R >>",
                           b"/Root 1 0 R /Encrypt << /Filter /FooSec /V 1 /R 2 >> >>")
         self.assertNotEqual(foo, pdf)
-        self.assertIsNone(self._count(foo))
+        with self.assertLogs("website.utils.fileutils", level="WARNING") as logs:
+            self.assertIsNone(self._count(foo))
+        # Pin the failure this fixture exists for, not just any failure.
+        self.assertIn("NotImplementedError", logs.output[0])
+
+    def test_failure_while_walking_page_tree_returns_none(self):
+        """Some damage only surfaces when pypdf walks the page tree, after
+        PdfReader() has opened the file: a tree nested past pypdf's 100-level
+        limit opens fine and then raises LimitReachedError from
+        ``len(reader.pages)``. That must also come back as None."""
+        from pypdf import PdfReader
+
+        pdf = build_deep_page_tree_pdf(110)
+        self.assertEqual(self._count(build_deep_page_tree_pdf(5)), 1)  # shallow twin is fine
+        PdfReader(io.BytesIO(pdf))  # opens without raising: the failure comes later
+        with self.assertLogs("website.utils.fileutils", level="WARNING") as logs:
+            self.assertIsNone(self._count(pdf))
+        self.assertIn("LimitReachedError", logs.output[0])
 
     def test_uppercase_extension_is_counted(self):
         """Uploads named ``PAPER.PDF`` are PDFs too."""
