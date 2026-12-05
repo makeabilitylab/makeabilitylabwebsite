@@ -9,7 +9,7 @@
     "hideElements": "#js-toc, #djDebug",
     "ignore": []
   },
-  "_comment": "CI variant of .pa11yci.json (#1278 item 6). The local-dev config targets the docker-compose 'website:8000' host with the maintainer's real DB snapshot (jonfroehlich, sidewalk, ...). CI has no snapshot, so this config targets a native runserver on localhost:8000 seeded with deterministic demo content via `manage.py seed_demo_projects` + `seed_demo_news`. Keep the two URL lists in sync with what those seed commands create. hideElements hides #djDebug because CI runs DEBUG=True (so runserver serves media), which injects the django-debug-toolbar; its markup is dev-only and was ~76% of the reported violations, so we exclude it to keep the baseline representative of production. The two 414x896 project entries scan the mobile-only status chip (Past and Active, #1490), which is hidden at desktop width.",
+  "_comment": "CI variant of .pa11yci.json (#1278 item 6). The local-dev config targets the docker-compose 'website:8000' host with the maintainer's real DB snapshot (jonfroehlich, sidewalk, ...). CI has no snapshot, so this config targets a native runserver on localhost:8000 seeded with deterministic demo content via `manage.py seed_demo_projects` + `seed_demo_news`. Keep the two URL lists in sync with what those seed commands create. hideElements hides #djDebug because CI runs DEBUG=True (so runserver serves media), which injects the django-debug-toolbar; its markup is dev-only and was ~76% of the reported violations, so we exclude it to keep the baseline representative of production. The 414x896 demo-ended-tall entry scans a project page at phone width and a Past status chip (#1490); the desktop demo-active-tall entry already covers the Active chip. pa11y-ci keys its report by URL, so do not list the same URL twice (the later scan replaces the earlier one in the report).",
   "urls": [
     "http://localhost:8000/",
     "http://localhost:8000/people/",
@@ -20,10 +20,6 @@
     "http://localhost:8000/project/demo-active-tall/",
     {
       "url": "http://localhost:8000/project/demo-ended-tall/",
-      "viewport": { "width": 414, "height": 896 }
-    },
-    {
-      "url": "http://localhost:8000/project/demo-active-tall/",
       "viewport": { "width": 414, "height": 896 }
     },
     "http://localhost:8000/member/demolovelace/",

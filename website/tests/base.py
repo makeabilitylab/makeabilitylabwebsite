@@ -27,6 +27,12 @@ from website.tests.factories import (
     image_upload,
 )
 
+# A project-page status chip reading "Past" whose class list includes both
+# project-chip--status and the Past colour class project-chip--status-past
+# (#1490), in any order. Used with assertRegex on rendered HTML.
+PAST_CHIP_RE = (r'class="(?=(?:[^"]*\s)?project-chip--status[\s"])'
+                r'(?=(?:[^"]*\s)?project-chip--status-past[\s"])[^"]*">Past<')
+
 
 def fire_deferred_constraints():
     """Fire the test transaction's pending deferred constraint checks now.

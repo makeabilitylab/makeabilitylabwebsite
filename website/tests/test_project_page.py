@@ -14,6 +14,7 @@ in the rendered HTML, so we can assert on the markup here. The desktop sidebar
 (`.project-sidebar`) must keep rendering unchanged. See #1271.
 """
 
+import re
 from datetime import date
 from pathlib import Path
 
@@ -23,9 +24,8 @@ from django.urls import reverse
 
 from website.models import Grant, ProjectRole, Sponsor
 from website.models.project_role import LeadProjectRoleTypes
-from website.tests.base import DatabaseTestCase
+from website.tests.base import PAST_CHIP_RE, DatabaseTestCase
 from website.tests.factories import image_upload
-from website.tests.test_project_activity import PAST_CHIP_RE
 
 
 class ProjectPageMobileMetaTests(DatabaseTestCase):
@@ -149,16 +149,47 @@ class ProjectPageMobileMetaEmptyTests(DatabaseTestCase):
 
 
 class ProjectPageStatusChipCssTests(SimpleTestCase):
-    """The Past chip class in the template has a matching CSS rule (#1490).
+    """The Past chip class in the template has a working CSS rule (#1490).
 
-    Pins the plumbing only, not the rendered colour; the Pa11y CI scan of
-    ``demo-ended-tall`` at mobile width checks the colours themselves.
+    Reads the stylesheets as text, so it can't prove the rendered colour (the
+    Pa11y CI scan of ``demo-ended-tall`` covers that, report-only). It does pin
+    that the rule is real CSS, not a comment; that it sits at the top level,
+    not inside a media query; that it sets all three Past colours; and that
+    those tokens exist.
     """
 
-    PROJECT_CSS = (Path(settings.BASE_DIR) / "website" / "static" / "website"
-                   / "css" / "project.css")
+    CSS_DIR = Path(settings.BASE_DIR) / "website" / "static" / "website" / "css"
+    SELECTOR = ".project-chip--status.project-chip--status-past"
+    TOKENS = ("--color-status-past-bg", "--color-status-past-text",
+              "--color-status-past-border")
 
-    def test_past_chip_has_compound_selector_rule(self):
-        css = self.PROJECT_CSS.read_text(encoding="utf-8")
-        # Compound selector so source order can never leave a Past chip green.
-        self.assertIn(".project-chip--status.project-chip--status-past", css)
+    @staticmethod
+    def _css_without_comments(name):
+        css = (ProjectPageStatusChipCssTests.CSS_DIR / name).read_text(encoding="utf-8")
+        return re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+
+    def _past_rule(self):
+        """Return (body, brace depth) of the Past chip rule in project.css."""
+        css = self._css_without_comments("project.css")
+        match = re.search(re.escape(self.SELECTOR) + r"\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(match, f"no {self.SELECTOR} rule outside comments")
+        before = css[:match.start()]
+        return match.group(1), before.count("{") - before.count("}")
+
+    def test_past_rule_is_top_level(self):
+        # Compound selector so source order can never leave a Past chip green;
+        # top level so it applies at every width.
+        _, depth = self._past_rule()
+        self.assertEqual(depth, 0, "Past chip rule is nested (e.g. in @media)")
+
+    def test_past_rule_sets_past_colours(self):
+        body, _ = self._past_rule()
+        for prop, token in (("background", "--color-status-past-bg"),
+                            ("color", "--color-status-past-text"),
+                            ("border-color", "--color-status-past-border")):
+            self.assertRegex(body, rf"(?:^|[;\s]){prop}\s*:\s*var\({token}\)")
+
+    def test_past_tokens_are_defined(self):
+        tokens_css = self._css_without_comments("design-tokens.css")
+        for token in self.TOKENS:
+            self.assertRegex(tokens_css, rf"{token}\s*:")

@@ -38,12 +38,7 @@ from django.utils import timezone
 from website.models import Project, ProjectRole, ProjectUmbrella
 from website.models.project import INACTIVE_AFTER_DAYS, inactivity_past_enabled
 from website.models.project_role import LeadProjectRoleTypes
-
-# A status chip reading "Past" whose class list includes the Past colour class
-# (#1490), in any order.
-PAST_CHIP_RE = (r'class="(?=(?:[^"]*\s)?project-chip--status[\s"])'
-                r'(?=(?:[^"]*\s)?project-chip--status-past[\s"])[^"]*">Past<')
-from website.tests.base import DatabaseTestCase
+from website.tests.base import PAST_CHIP_RE, DatabaseTestCase
 from website.tests.factories import PosterFactory
 
 
