@@ -55,7 +55,7 @@ psycopg2==2.9.13
 # -----------------------------------------------------------------------------
 # Django Debug Toolbar - useful for debugging queries, templates, etc.
 # See: https://django-debug-toolbar.readthedocs.io/en/latest/
-django-debug-toolbar==5.0.1
+django-debug-toolbar==8.0.0
 
 # Django REST Framework - for API endpoints
 # See: https://www.django-rest-framework.org/
