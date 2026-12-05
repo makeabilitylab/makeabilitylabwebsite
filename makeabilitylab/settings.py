@@ -261,8 +261,8 @@ if DJANGO_ENV in ('PROD', 'TEST'):
     SESSION_COOKIE_AGE = 24 * 60 * 60
 
 # Makeability Lab Global Variables, including Makeability Lab version
-ML_WEBSITE_VERSION = "2.37.1" # Keep this updated with each release and also change the short description below
-ML_WEBSITE_VERSION_DESCRIPTION = "Deploy fix: the Postgres image is named in full (docker.io/library/postgres:16) so the production host can start the database. Otherwise the same as 2.37.0: projects topic sidebar, converted banner videos, Django 5.2.20."
+ML_WEBSITE_VERSION = "2.37.2" # Keep this updated with each release and also change the short description below
+ML_WEBSITE_VERSION_DESCRIPTION = "Deploy fix: the deploy job no longer kills the Podman containers it just started on the production host. Otherwise the same as 2.37.0: projects topic sidebar, converted banner videos, Django 5.2.20."
 DATE_MAKEABILITYLAB_FORMED = datetime.date(2012, 1, 1)  # Date Makeability Lab was formed
 MAX_BANNERS = 7 # Maximum number of banners on a page
 
