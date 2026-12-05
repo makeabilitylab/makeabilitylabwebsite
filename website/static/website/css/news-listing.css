@@ -209,6 +209,13 @@
    PAGINATION
    =============================================================================
    Centered pagination controls for navigating between news pages.
+
+   Windowed pager (#1486). Above 768px: Newer, first page, current page +/- 2,
+   last page, Older, with ellipses between (at most 11 controls). At 768px and
+   below the page numbers and ellipses are hidden and the list becomes
+   "Newer / Page N of M / Older" on a three-column grid, so Older keeps its
+   place on page 1 where Newer is absent. Targets are at least 44px at all
+   widths.
    ============================================================================= */
 
 .news-pagination {
@@ -221,6 +228,8 @@
 /* Override Bootstrap pagination styles to match design system */
 .news-pagination .pagination {
   display: flex;
+  flex-wrap: wrap; /* safety net: never force a horizontal scrollbar */
+  justify-content: center;
   gap: var(--space-1);
   padding: 0;
   margin: 0;
@@ -232,8 +241,12 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  min-width: 36px;
-  height: 36px;
+  min-width: 44px;
+  min-height: 44px;
+  /* Bootstrap 3 floats these and pulls each 1px left to collapse borders,
+     which would overlap the boxes under the gap above. */
+  float: none;
+  margin-left: 0;
   padding: var(--space-1) var(--space-3);
   background-color: var(--color-bg-page);
   border: 1px solid var(--color-border);
@@ -264,4 +277,60 @@
   border-color: var(--color-primary);
   color: var(--color-text-on-dark);
   font-weight: var(--font-weight-medium);
+}
+
+/* Ellipsis: same box as a page link, but not interactive. */
+.news-pagination .pagination > li.news-pagination-ellipsis > span {
+  border-color: transparent;
+  background-color: transparent;
+}
+
+/* "Page " and " of M" show only in the compact form below. */
+.news-pagination-context {
+  display: none;
+}
+
+/* Compact form: Newer / Page N of M / Older */
+@media screen and (max-width: 768px) {
+  .news-pagination .pagination {
+    display: grid;
+    /* Side columns never shrink below Newer/Older, so with larger text the
+       label wraps in the middle column instead of sliding under them. */
+    grid-template-columns: minmax(min-content, 1fr) minmax(0, auto) minmax(min-content, 1fr);
+    align-items: center;
+    gap: var(--space-3);
+    width: 100%;
+  }
+
+  .news-pagination .pagination > li.news-pagination-page,
+  .news-pagination .pagination > li.news-pagination-ellipsis {
+    display: none;
+  }
+
+  .news-pagination .pagination > li.news-pagination-prev {
+    grid-column: 1;
+    justify-self: start;
+  }
+
+  .news-pagination .pagination > li.news-pagination-current {
+    grid-column: 2;
+  }
+
+  .news-pagination .pagination > li.news-pagination-next {
+    grid-column: 3;
+    justify-self: end;
+  }
+
+  /* The current page reads as plain text here, not a filled box. Must beat
+     .news-pagination .pagination > li.active > span (0,3,2). */
+  .news-pagination .pagination > li.news-pagination-current.active > span {
+    background-color: transparent;
+    border-color: transparent;
+    color: var(--color-text-secondary);
+    text-align: center;
+  }
+
+  .news-pagination-context {
+    display: inline;
+  }
 }

@@ -20,7 +20,9 @@ DEPENDENCIES:
 - news-listing.css
 
 CONTEXT VARIABLES:
-- news: Paginated QuerySet of News model instances
+- news: Paginated QuerySet of News model instances (a Page)
+- page_range: the pager's elided page range, ints plus the ellipsis string
+  (see views/news_listing.py)
 
 @version 2.0.0 - Accessibility and design token refactor
 @author Makeability Lab
@@ -111,43 +113,42 @@ CONTEXT VARIABLES:
     </section>
 
     <!-- ======================== Pagination ======================== -->
+    {% comment %}
+    Windowed pager (#1486): first page, current page +/- 2, last page, with
+    aria-hidden ellipses between. One DOM serves both layouts; at 768px and
+    below news-listing.css hides the numbers and ellipses and shows
+    "Newer / Page N of M / Older". The current item's visible label sits in
+    one inline wrapper because the <li>'s child span is a flex container,
+    which would drop the spaces between bare text and child spans.
+    {% endcomment %}
     {% if news.has_other_pages %}
     <nav class="news-pagination" aria-label="News pagination">
       <ul class="pagination">
-        
         {% if news.has_previous %}
-        <li>
-          <a href="?page={{ news.previous_page_number }}" 
-             aria-label="Go to newer news (page {{ news.previous_page_number }})">
-            Newer
-          </a>
+        <li class="news-pagination-prev">
+          <a href="?page={{ news.previous_page_number }}"
+             aria-label="Go to newer news (page {{ news.previous_page_number }})">Newer</a>
         </li>
         {% endif %}
-        
-        {% for i in news.paginator.page_range %}
-        {% if news.number == i %}
-        <li class="active">
-          <span aria-current="page">
-            {{ i }}
-            <span class="sr-only">(current page)</span>
-          </span>
+        {% for i in page_range %}
+        {% if i == news.paginator.ELLIPSIS %}
+        <li class="news-pagination-ellipsis" aria-hidden="true"><span>{{ i }}</span></li>
+        {% elif i == news.number %}
+        <li class="news-pagination-current active">
+          <span aria-current="page"><span class="sr-only">Page {{ i }} of {{ news.paginator.num_pages }}</span><span class="news-pagination-label" aria-hidden="true"><span class="news-pagination-context">Page </span>{{ i }}<span class="news-pagination-context"> of {{ news.paginator.num_pages }}</span></span></span>
         </li>
         {% else %}
-        <li>
+        <li class="news-pagination-page">
           <a href="?page={{ i }}" aria-label="Go to page {{ i }}">{{ i }}</a>
         </li>
         {% endif %}
         {% endfor %}
-        
         {% if news.has_next %}
-        <li>
-          <a href="?page={{ news.next_page_number }}" 
-             aria-label="Go to older news (page {{ news.next_page_number }})">
-            Older
-          </a>
+        <li class="news-pagination-next">
+          <a href="?page={{ news.next_page_number }}"
+             aria-label="Go to older news (page {{ news.next_page_number }})">Older</a>
         </li>
         {% endif %}
-        
       </ul>
     </nav>
     {% endif %}
