@@ -7,7 +7,6 @@ from website.utils.metadata import meta_description, absolute_url, render_jsonld
 from django.urls import reverse
 from django.shortcuts import render, get_object_or_404
 from django.http import Http404
-from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
 
 # For logging
 import time
