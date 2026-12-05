@@ -197,6 +197,15 @@ Two switches come from GitHub Actions variables instead, so they can be flipped 
 | `DISABLE_LOGIN_THROTTLE` | empty (throttle on) | `true` turns admin login throttling off; see `docs/ADMIN_USERS_AND_GROUPS.md`. |
 | `PROJECT_INACTIVITY_PAST_ENABLED` | empty (rule off) | `true` shows a project with no end date as Past after 365 days without activity (#1473). Before turning it on, review Admin > Data Health > "Projects past by inactivity", which lists the projects that would go Past, and tick "Keep active" on any that are still alive. |
 
+To try the inactivity rule locally, `docker-compose-local-dev.yml` passes `ML_PROJECT_INACTIVITY_PAST_ENABLED` through from your shell (empty, so off, by default). Export it, then recreate the website container:
+
+```bash
+export ML_PROJECT_INACTIVITY_PAST_ENABLED=true   # or prefix the next command with it, for one run
+docker-compose -f docker-compose-local-dev.yml up -d website
+```
+
+`docker-compose restart` does not re-read the environment, so use `up -d`; `unset` the variable and run `up -d website` again to turn the rule back off. Don't put it in a `.env` file: `.env` is not gitignored in this repo.
+
 ### Static Files vs. Dynamic Requests (Apache routing)
 
 On both servers, Apache sits in front of the Django container. It serves any URL that maps to a **real file** directly, and only **proxies to Django** (over plain HTTP) for paths that have no matching file. This has a few non-obvious consequences:
