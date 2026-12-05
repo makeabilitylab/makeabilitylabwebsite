@@ -294,7 +294,9 @@
 @media screen and (max-width: 768px) {
   .news-pagination .pagination {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    /* Side columns never shrink below Newer/Older, so with larger text the
+       label wraps in the middle column instead of sliding under them. */
+    grid-template-columns: minmax(min-content, 1fr) minmax(0, auto) minmax(min-content, 1fr);
     align-items: center;
     gap: var(--space-3);
     width: 100%;
@@ -325,7 +327,7 @@
     background-color: transparent;
     border-color: transparent;
     color: var(--color-text-secondary);
-    white-space: nowrap;
+    text-align: center;
   }
 
   .news-pagination-context {

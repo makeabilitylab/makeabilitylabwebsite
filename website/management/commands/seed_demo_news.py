@@ -16,8 +16,8 @@ author so the byline path renders too.
 News.save() derives the slug from the title, so the detail URLs are stable:
 "Demo News One" -> /news/demo-news-one/.
 
-It also adds 118 short, authorless filler items ("Demo News 004" to "Demo News
-121"), 121 in all, so the listing has 11 pages and the Pa11y sweep can scan the
+It also adds short, authorless filler items ("Demo News 004" onwards), 121 in
+all at 12 per page, so the listing has 11 pages and the Pa11y sweep can scan the
 pager (#1486): 11 is the smallest page count where a middle page (``?page=6``)
 shows both ellipses. The fillers are dated before the three named items, so
 those stay newest (first on /news/ and on the home page).
@@ -36,8 +36,9 @@ class Command(BaseCommand):
 
     _TITLES = ["Demo News One", "Demo News Two", "Demo News Three"]
 
-    # Total demo items, named ones included: 11 pages at 12 per page (#1486).
-    _TOTAL = 121
+    # Pages of demo news (#1486). .pa11yci.ci.json scans ?page=6 (both
+    # ellipses) and ?page=11 (the last page); test_news_pagination checks them.
+    _PAGES = 11
 
     def handle(self, *args, **opts):
         from website.models import News, Person
@@ -66,7 +67,10 @@ class Command(BaseCommand):
 
         # Filler items for the pager, one day apart going back from the end
         # of 2023. Zero-padded titles keep the slugs and order deterministic.
-        for n in range(len(self._TITLES) + 1, self._TOTAL + 1):
+        # One item on the last page, so the count is exactly _PAGES pages.
+        from website.views.news_listing import NEWS_ITEMS_PER_PAGE
+        total = NEWS_ITEMS_PER_PAGE * (self._PAGES - 1) + 1
+        for n in range(len(self._TITLES) + 1, total + 1):
             News.objects.create(
                 title=f"Demo News {n:03d}",
                 content="<p>Demo filler news item for the paginated listing.</p>",
@@ -74,7 +78,7 @@ class Command(BaseCommand):
                 author=None,
             )
         self.stdout.write(
-            f"  ✓ {self._TOTAL - len(self._TITLES)} filler items "
+            f"  ✓ {total - len(self._TITLES)} filler items "
             f"({News.objects.filter(title__startswith='Demo News').count()} demo items in all)")
 
         self.stdout.write(self.style.SUCCESS("Done."))
