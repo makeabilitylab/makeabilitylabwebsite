@@ -113,7 +113,7 @@ django-sortedm2m==4.1.0
 # server-side HTML sanitization derived from the enabled editor extensions
 # (ProseEditorField(..., sanitize=True) on website/models/news.py).
 # See: https://pypi.org/project/django-prose-editor/
-django-prose-editor[sanitize]==0.26.0
+django-prose-editor[sanitize]==0.30.0
 
 
 # django-axes - throttles failed /admin logins: after AXES_FAILURE_LIMIT wrong
@@ -173,7 +173,7 @@ Faker==40.69.0
 # (2026-10-24). Bump them deliberately, alongside the package that needs them.
 asgiref==3.13.0             # django
 sqlparse==0.6.1             # django
-django-js-asset==4.2.0      # django-prose-editor 0.26 breaks on >=5.0 (TypeError on import maps); bump together with prose-editor
+django-js-asset==5.0.0      # django-prose-editor 0.28+ requires >=5 (and 0.26 broke on 5); bump together with prose-editor
 nh3==0.3.8                  # django-prose-editor[sanitize]; the News HTML sanitizer, so never let it float
 portalocker==4.4.2          # concurrent-log-handler
 packaging==26.4             # gunicorn
