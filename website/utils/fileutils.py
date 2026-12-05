@@ -9,7 +9,6 @@ import time # for generating unique filenames
 from wand.image import Image, Color # for creating thumbnails
 from wand.exceptions import WandException# for creating thumbnails
 from pypdf import PdfReader # for counting PDF pages
-from pypdf.errors import PdfReadError # for counting PDF pages
 
 # This retrieves a Python logging instance (or creates it)
 _logger = logging.getLogger(__name__)
@@ -483,6 +482,12 @@ def get_pdf_page_count(pdf_file_field):
 
     Returning None rather than raising is intentional: a malformed PDF should
     never block saving a publication. The caller simply leaves num_pages unset.
+    That is why any exception is caught, not just PdfReadError: pypdf also
+    raises LimitReachedError (a damaged PDF over 75 MB, pypdf 7.2.0+),
+    NotImplementedError (an unsupported encryption handler), DependencyError
+    (AES without the `cryptography` package), and pypdf 6.x let a plain
+    TypeError out for some damaged files. The page count is a convenience, so
+    no failure in reading it is worth a server error (#1500).
 
     Args:
         pdf_file_field (models.FileField): The PDF file field to inspect.
@@ -508,6 +513,9 @@ def get_pdf_page_count(pdf_file_field):
     try:
         reader = PdfReader(pdf_file_field.path)
         return len(reader.pages)
-    except (PdfReadError, OSError, ValueError) as e:
-        _logger.warning(f"Could not determine page count for {pdf_file_field.name}: {e}")
+    except Exception as e:  # deliberately broad; see the docstring
+        _logger.warning(
+            f"Could not determine page count for {pdf_file_field.name}: "
+            f"{type(e).__name__}: {e}"
+        )
         return None

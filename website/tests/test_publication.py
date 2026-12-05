@@ -287,6 +287,49 @@ class GetPdfPageCountTests(SimpleTestCase):
         empty.name = ""
         self.assertIsNone(fileutils.get_pdf_page_count(empty))
 
+    def test_returns_none_when_path_is_unreadable(self):
+        """An OSError from opening the file (here: the path is a directory)
+        returns None."""
+        from website.utils import fileutils
+        with tempfile.TemporaryDirectory() as d:
+            field = self._mock_field("paper.pdf", d)
+            self.assertIsNone(fileutils.get_pdf_page_count(field))
+
+    def test_returns_none_for_any_pypdf_failure(self):
+        """
+        pypdf does not confine itself to PdfReadError. pypdf 7.2.0 raises
+        LimitReachedError (a PyPdfError, not a PdfReadError) for a damaged PDF
+        over 75 MB (#1500), NotImplementedError for an unsupported security
+        handler, and DependencyError (a bare Exception subclass) for AES without
+        `cryptography`; 6.x let TypeError escape for some damaged files. Each
+        must come back as None, not propagate into Publication.save().
+        Mocked, so no 75 MB fixture is needed.
+        """
+        from unittest.mock import patch
+        from pypdf.errors import (
+            DependencyError, LimitReachedError, PdfReadError, PyPdfError,
+        )
+        from website.utils import fileutils
+
+        field = self._mock_field("paper.pdf", "/tmp/unused.pdf")
+        for exc in (
+            PdfReadError("corrupt"),
+            LimitReachedError("Maximum xref rebuild input length exceeded"),
+            PyPdfError("generic pypdf failure"),
+            NotImplementedError("only Standard PDF encryption handler is available"),
+            DependencyError("cryptography>=3.1 is required for AES algorithm"),
+            OSError("read failed"),
+            ValueError("bad value"),
+            TypeError("unexpected type in a damaged file"),
+            KeyError("/Pages"),
+            RecursionError("maximum recursion depth exceeded"),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+                with patch.object(fileutils, "PdfReader", side_effect=exc), \
+                        self.assertLogs(fileutils._logger, level="WARNING") as logs:
+                    self.assertIsNone(fileutils.get_pdf_page_count(field))
+                self.assertIn(type(exc).__name__, logs.output[0])
+
 
 # --- num_pages auto-population on save (#1298) ----------------------------
 
@@ -320,6 +363,24 @@ class NumPagesAutoFillTests(DatabaseTestCase):
         )
         pub.refresh_from_db()
         self.assertEqual(pub.num_pages, 99)
+
+    def test_unreadable_pdf_never_blocks_save(self):
+        """
+        Regression for #1500: pypdf 7.2.0 raises LimitReachedError, which is not
+        a PdfReadError, for a damaged PDF over 75 MB. The publication must still
+        save, with num_pages left empty for an editor to fill in.
+        """
+        from unittest.mock import patch
+        from pypdf.errors import LimitReachedError
+        from website.utils import fileutils
+
+        with patch.object(fileutils, "PdfReader",
+                          side_effect=LimitReachedError("xref rebuild limit")):
+            pub = self.make_publication(
+                title="Huge Damaged", pdf_file=self._pdf_upload("huge.pdf", 2)
+            )
+        pub.refresh_from_db()
+        self.assertIsNone(pub.num_pages)
 
 
 # --- backfill_num_pages management command (#1298) ------------------------
@@ -356,6 +417,30 @@ class BackfillNumPagesCommandTests(DatabaseTestCase):
         call_command("backfill_num_pages")
         pub.refresh_from_db()
         self.assertEqual(pub.num_pages, 8)
+
+    def test_unreadable_pdf_does_not_stop_the_backfill(self):
+        """One PDF pypdf can't read (#1500: LimitReachedError) is skipped; the
+        other rows are still filled, whatever order the command visits them in."""
+        from unittest.mock import patch
+        from django.core.management import call_command
+        from pypdf.errors import LimitReachedError
+        from website.utils import fileutils
+
+        bad = self._make_legacy_pub("Bad", 3)
+        good = self._make_legacy_pub("Good", 6)
+        real_reader = fileutils.PdfReader
+
+        def reader(path, *args, **kwargs):
+            if path == bad.pdf_file.path:
+                raise LimitReachedError("xref rebuild limit")
+            return real_reader(path, *args, **kwargs)
+
+        with patch.object(fileutils, "PdfReader", side_effect=reader):
+            call_command("backfill_num_pages", stdout=io.StringIO())
+        bad.refresh_from_db()
+        good.refresh_from_db()
+        self.assertIsNone(bad.num_pages)
+        self.assertEqual(good.num_pages, 6)
 
     def test_dry_run_makes_no_changes(self):
         from django.core.management import call_command
