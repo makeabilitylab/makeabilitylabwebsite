@@ -531,6 +531,40 @@ class TablePhaseAndLockTests(DatabaseTestCase):
             + ["savepoint", "lock", "add column", "release"] * 2,
         )
 
+    def test_deferred_ddl_also_runs_inside_the_locked_savepoint(self):
+        """Foreign keys and indexes run as deferred SQL when the schema editor
+        exits. That must happen before the transaction ends, so every DDL
+        statement, not just CREATE TABLE and ADD COLUMN, is covered by the
+        same transaction's lock_timeout (and its rollback)."""
+        _drop_field(Banner, "project")  # FK column: index + ADD CONSTRAINT
+        _drop_field(Publication, "video")  # one-to-one: unique + ADD CONSTRAINT
+        with connection.schema_editor() as editor:
+            editor.delete_model(Video)  # table with FKs and an M2M table
+        lock_sql = f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'"
+
+        with CaptureQueriesContext(connection) as ctx:
+            out, err, exc = _run_capture()
+
+        self.assertIsNone(exc, (out, err))
+        # One entry per open savepoint: has its lock_timeout been set yet?
+        locked = []
+        ddl = []
+        for query in ctx.captured_queries:
+            sql = query["sql"]
+            if sql.startswith("SAVEPOINT"):
+                locked.append(False)
+            elif sql.startswith(("RELEASE SAVEPOINT", "ROLLBACK TO SAVEPOINT")):
+                locked.pop()
+            elif sql.startswith(lock_sql):
+                if locked:  # outside any savepoint it protects nothing
+                    locked[-1] = True
+            elif sql.startswith(("CREATE ", "ALTER ")):
+                ddl.append(sql)
+                self.assertTrue(locked and locked[-1], f"DDL outside a locked savepoint: {sql}")
+        # Not vacuous: the deferred statements are among those checked.
+        self.assertTrue(any(sql.startswith("CREATE INDEX") for sql in ddl), ddl)
+        self.assertTrue(any("ADD CONSTRAINT" in sql and "FOREIGN KEY" in sql for sql in ddl), ddl)
+
     def test_fk_column_to_a_table_created_in_the_same_run(self):
         """The table phase runs first, so a missing FK column can point at a
         table that was itself missing at the start of the run."""
