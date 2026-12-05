@@ -16,7 +16,9 @@ and ``doModuleCleanups()``. Nothing in ``website/`` registers any today; if
 something ever does, these tests would run it early.
 """
 
+import re
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from django.test import SimpleTestCase
@@ -115,3 +117,15 @@ class PlaywrightBrowserMixinTests(SimpleTestCase):
         self.assertEqual(result.errors, [])
         self.assertEqual(ran, [])
 
+
+class E2EModulesUseSharedBaseTests(SimpleTestCase):
+    """Test modules get Playwright only through ``e2e_base``, which owns its lifecycle."""
+
+    def test_no_test_module_imports_playwright(self):
+        tests_dir = Path(__file__).resolve().parent
+        pattern = re.compile(r"^\s*(from|import)\s+playwright\b", re.MULTILINE)
+        offenders = sorted(p.name for p in tests_dir.glob("test_*.py")
+                           if pattern.search(p.read_text(encoding="utf-8")))
+        self.assertEqual(offenders, [],
+                         "Subclass PlaywrightLiveServerTestCase from "
+                         "website/tests/e2e_base.py instead of importing playwright")
