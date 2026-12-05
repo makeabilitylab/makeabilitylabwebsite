@@ -8,6 +8,7 @@ filter button, so the model rejects it at the only place one can be entered:
 the admin form.
 """
 
+from django import forms
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase
@@ -25,6 +26,20 @@ class ShortNameDelimiterValidationTests(SimpleTestCase):
         with self.assertRaises(ValidationError) as ctx:
             umbrella.full_clean()
         self.assertIn("short_name", ctx.exception.message_dict)
+        message = " ".join(ctx.exception.message_dict["short_name"])
+        self.assertIn('"|"', message)
+        self.assertIn("AR/VR", message)  # suggests the safe alternative
+
+    def test_missing_short_name_gives_only_the_field_error(self):
+        # None and "" fail the field's own validation; the delimiter check
+        # must not crash on them or pile its message on top.
+        for short_name in (None, ""):
+            with self.subTest(short_name=short_name):
+                umbrella = ProjectUmbrella(name="n", short_name=short_name)
+                with self.assertRaises(ValidationError) as ctx:
+                    umbrella.full_clean()
+                self.assertEqual(len(ctx.exception.message_dict["short_name"]), 1)
+                self.assertNotIn('"|"', ctx.exception.message_dict["short_name"][0])
 
     def test_ordinary_short_names_are_accepted(self):
         # Pin against over-rejecting: slashes, spaces and hyphens all occur in
@@ -53,3 +68,51 @@ class ShortNameDelimiterAdminTests(DatabaseTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("short_name", response.context["adminform"].form.errors)
         self.assertFalse(ProjectUmbrella.objects.exists())
+
+    def test_admin_popup_add_with_pipe_shows_field_error_and_creates_nothing(self):
+        # The "+" next to the umbrellas field on Project, Publication, Talk,
+        # Poster and Grant opens this same add view as a popup.
+        data = dict(self._add_data("AR|VR"), _popup="1", _to_field="id")
+        response = self.client.post(reverse("admin:website_projectumbrella_add"), data)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("short_name", response.context["adminform"].form.errors)
+        self.assertFalse(ProjectUmbrella.objects.exists())
+
+    def test_stored_pipe_is_not_reported_when_submitted_value_is_invalid(self):
+        # A row saved with "|" before this check existed, edited with a blank
+        # short name: the form should report only the blank field, not the
+        # stored value's "|".
+        umbrella = ProjectUmbrella.objects.create(name="Old", short_name="A|B")
+        response = self.client.post(
+            reverse("admin:website_projectumbrella_change", args=[umbrella.pk]),
+            self._add_data(""))
+        self.assertEqual(response.status_code, 200)
+        errors = response.context["adminform"].form.errors["short_name"]
+        self.assertEqual(len(errors), 1)
+        self.assertNotIn('"|"', errors[0])
+
+    @staticmethod
+    def _add_data(short_name):
+        prefix = "Project_project_umbrellas"  # ProjectInline's formset prefix
+        return {
+            "name": "AR and VR",
+            "short_name": short_name,
+            f"{prefix}-TOTAL_FORMS": "0",
+            f"{prefix}-INITIAL_FORMS": "0",
+            f"{prefix}-MIN_NUM_FORMS": "0",
+            f"{prefix}-MAX_NUM_FORMS": "1000",
+        }
+
+
+class ShortNameExcludedFormTests(DatabaseTestCase):
+    """A form that leaves short_name out does not validate it (#1488 review)."""
+
+    def test_form_without_short_name_can_edit_a_row_with_a_stored_pipe(self):
+        class NameOnlyForm(forms.ModelForm):
+            class Meta:
+                model = ProjectUmbrella
+                fields = ["name"]
+
+        umbrella = ProjectUmbrella.objects.create(name="Old", short_name="A|B")
+        form = NameOnlyForm(data={"name": "New"}, instance=umbrella)
+        self.assertTrue(form.is_valid(), form.errors)
