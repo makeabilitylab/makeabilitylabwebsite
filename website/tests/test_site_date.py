@@ -190,8 +190,14 @@ SHIPPED_ROOTS = ("website", "makeabilitylab", "image_cropping",
                  "scripts", "manage.py")
 SKIP_DIRS = {"tests", "migrations", "__pycache__"}
 # Any now(...).date(), arguments included: datetime.now(timezone.utc).date()
-# is the UTC date written out explicitly.
-NOW_DATE_RE = re.compile(r"now\([^)]*\)\s*\.date\(\s*\)")
+# is the UTC date written out explicitly. Python's re has no recursion, so the
+# argument pattern allows balanced parentheses two levels deep, enough for
+# now(datetime.timezone(timedelta(0))). Balanced, not ".*?", so that
+# "now() - obj.get(1).date()" on one line is not a hit.
+_NO_PARENS = r"[^()]*"
+_ONE_LEVEL = r"(?:[^()]|\(" + _NO_PARENS + r"\))*"
+_TWO_LEVELS = r"(?:[^()]|\(" + _ONE_LEVEL + r"\))*"
+NOW_DATE_RE = re.compile(r"now\(" + _TWO_LEVELS + r"\)\s*\.date\(\s*\)")
 
 
 def _shipped_python_files():
@@ -253,16 +259,29 @@ class NowDateGuardTests(SimpleTestCase):
         self.assertEqual(_now_date_lines("x = datetime.now(tz=utc).date()"), [1])
         self.assertEqual(_now_date_lines("today = timezone.localdate()"), [])
         self.assertEqual(_now_date_lines("stamp = timezone.now()"), [])
+        # Arguments that are calls themselves, up to two levels deep.
+        self.assertEqual(_now_date_lines('x = datetime.now(ZoneInfo("UTC")).date()'), [1])
+        self.assertEqual(_now_date_lines('x = datetime.now(pytz.timezone("UTC")).date()'), [1])
+        self.assertEqual(
+            _now_date_lines("x = datetime.now(datetime.timezone(timedelta(0))).date()"), [1])
+        self.assertEqual(
+            _now_date_lines("x = datetime.now(timezone.get_fixed_timezone(0)).date()"), [1])
+        # A later, unrelated .date() call on the same line is not now().date().
+        self.assertEqual(_now_date_lines("age = timezone.now() - video.get(1).date()"), [])
 
     def test_scan_reads_known_shipped_files(self):
         # Keeps the guard from passing vacuously: a broken glob or a dropped
         # root would scan nothing and report no offenders.
+        # One known file per root, so dropping any root fails here.
         scanned = {path.relative_to(REPO_ROOT).as_posix() for path in _shipped_python_files()}
         for expected in ("website/models/person.py", "website/admin/utils.py",
-                         "makeabilitylab/settings.py", "manage.py"):
+                         "makeabilitylab/settings.py", "image_cropping/fields.py",
+                         "sortedm2m_filter_horizontal_widget/forms.py",
+                         "ckeditor_uploader/fields.py", "scripts/preflight_settings.py",
+                         "manage.py"):
             self.assertIn(expected, scanned)
-        self.assertFalse(any("/tests/" in name or "/migrations/" in name
-                             for name in scanned), "tests/migrations must be skipped")
+        skipped = [name for name in scanned if SKIP_DIRS.intersection(name.split("/")[:-1])]
+        self.assertEqual(skipped, [], f"{sorted(SKIP_DIRS)} must be skipped")
 
     def test_every_shipped_root_exists(self):
         missing = [name for name in SHIPPED_ROOTS if not (REPO_ROOT / name).exists()]
