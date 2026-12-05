@@ -1,0 +1,79 @@
+# Dependabot version updates (#1460).
+#
+# Security *alerts* and security-update PRs are a repository setting and
+# already on; this file adds *version* updates, so a new release (e.g. a Django
+# security patch) shows up as a PR by the next weekday morning, even before
+# vulnerability databases list it. (Dependabot's "daily" means Monday to
+# Friday, so a release after 6 AM Pacific on Friday arrives Monday.) On 2026-12-03, a day after Django 5.2.20 shipped seven CVE
+# fixes, OSV still listed no vulnerabilities for 5.2.19. That is why pip runs
+# daily; the base image and Actions change less often.
+#
+# Each PR runs the normal Tests workflow. Nothing auto-merges: review, merge to
+# master (deploys -test), check /version.json there, then tag for prod.
+#
+# Deliberately held back (see #1460 for the reasons), so they're ignored here:
+# - Django majors: stay on the 5.2 LTS until the next LTS, 6.2 (~April 2027).
+# - Python base image minors (3.14): the plan stays on 3.13.
+# Both use update-types ignores, which don't suppress security-update PRs. A
+# `versions:` ignore would also suppress those, so prefer update-types.
+# When one of these is taken on deliberately, delete its ignore entry.
+#
+# Not covered here: the pip-audit and Trivy versions pinned in run: lines of
+# .github/workflows/audit.yml, and the coverage pin in test.yml (keep it in sync
+# with requirements-dev.txt by hand when the test-tools PR bumps it).
+
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"            # requirements.txt and requirements-dev.txt
+    schedule:
+      interval: "daily"
+      time: "06:00"
+      timezone: "America/Los_Angeles"
+    open-pull-requests-limit: 10
+    labels: ["Dependencies"]
+    groups:
+      # Test-only tools (requirements-dev.txt, plus factory_boy and Faker, which
+      # live in requirements.txt): every update in one PR. Faker alone can ship
+      # several releases a day. Names are matched case-insensitively against
+      # Dependabot's normalised names (factory_boy -> factory-boy).
+      test-tools:
+        applies-to: version-updates
+        patterns: ["faker", "factory-boy", "playwright", "coverage"]
+      # django-prose-editor 0.28+ requires django-js-asset 5+, and 0.26 breaks
+      # on js-asset 5+, so the two only move together.
+      prose-editor:
+        applies-to: version-updates
+        patterns: ["django-prose-editor", "django-js-asset"]
+      # Patch releases of everything else in one PR; minors and majors stay
+      # separate so a regression is easy to bisect. The exclusions keep the
+      # packages above in their own groups only.
+      patch-updates:
+        applies-to: version-updates
+        update-types: ["patch"]
+        exclude-patterns: ["faker", "factory-boy", "playwright", "coverage",
+                           "django-prose-editor", "django-js-asset"]
+    ignore:
+      - dependency-name: "django"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: "docker"
+    directory: "/"            # Dockerfile: the python base image
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "America/Los_Angeles"
+    labels: ["Dependencies", "Docker"]
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    labels: ["Dependencies"]
+    groups:
+      actions:
+        patterns: ["*"]

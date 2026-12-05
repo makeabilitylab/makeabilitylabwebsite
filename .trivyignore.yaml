@@ -1,0 +1,16 @@
+# Trivy ignore list for the Security audit workflow (.github/workflows/audit.yml).
+# Every entry needs a statement (the reason) and a condition for removing it,
+# and should be scoped as narrowly as possible (purls or paths), so the same
+# CVE in some other package is still reported. Delete an entry as soon as its
+# removal condition holds.
+vulnerabilities:
+  - id: CVE-2025-47273
+    purls:
+      - "pkg:pypi/setuptools@70.3.0"
+    statement: >-
+      False positive. The installed setuptools is newer and not affected.
+      Trivy reads "setuptools 70.3.0" from pip's own vendored SBOM
+      (site-packages/pip/_vendor/bom.cdx.json). pip vendors only pkg_resources
+      from that setuptools, not the vulnerable PackageIndex. Remove once a pip
+      release vendors a fixed setuptools (78.1.1+), i.e. when the scan stops
+      reporting it without this entry.
