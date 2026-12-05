@@ -13,13 +13,14 @@ rest of the test.
 """
 
 import io
+import re
 from unittest import mock
 
 from django.core.management import CommandError, call_command
 from django.db import DatabaseError, connection
 
 from website.models import Banner, GrantTrackingLink, Keyword, News, Talk
-from website.tests.base import DatabaseTestCase
+from website.tests.base import DatabaseTestCase, fire_deferred_constraints
 
 
 def _columns(table):
@@ -59,14 +60,6 @@ def _run_capture():
     except CommandError as e:
         exc = e
     return out.getvalue(), err.getvalue(), exc
-
-
-def _fire_deferred_constraints():
-    """Inserts in a test transaction queue deferred FK checks, and PostgreSQL
-    refuses ALTER TABLE while they are pending. Fire them now. (At startup the
-    command runs in its own transactions, so this only matters in tests.)"""
-    with connection.cursor() as cursor:
-        cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
 
 def _website_tables():
@@ -114,7 +107,7 @@ class AddMissingModelColumnsTests(DatabaseTestCase):
         default again, leaving the column NOT NULL.
         """
         banner = Banner.objects.create(title="Existing row", landing_page=True)
-        _fire_deferred_constraints()
+        fire_deferred_constraints()
         _drop_field(Banner, "landing_page")
         _drop_field(Banner, "video_conversion_error")
 
@@ -189,7 +182,7 @@ class AddMissingModelColumnsTests(DatabaseTestCase):
         value appears anywhere in the output."""
         Banner.objects.create(title="SECRET-TITLE-123", landing_page=True)
         Keyword.objects.create(keyword="SECRET-KW")
-        _fire_deferred_constraints()
+        fire_deferred_constraints()
         _drop_field(Keyword, "keyword")
         _drop_field(Banner, "video_original")
 
@@ -303,7 +296,10 @@ class AddMissingModelColumnsTests(DatabaseTestCase):
         self.assertIsNone(exc)
         self.assertIn("Type drift on website_banner.title", err)
         self.assertIn("Nullability drift on website_banner.landing_page", err)
-        self.assertNotIn("drift", out)  # warnings go to stderr/log only
+        # Per-column warnings go to stderr/log only; stdout carries just the
+        # final summary line.
+        self.assertNotIn("Type drift", out)
+        self.assertNotIn("Nullability drift", out)
         self.assertEqual(_columns("website_banner") & {"title"}, {"title"})
         with connection.cursor() as cursor:
             cursor.execute(
@@ -311,3 +307,70 @@ class AddMissingModelColumnsTests(DatabaseTestCase):
                 "WHERE table_name = 'website_banner' AND column_name = 'title'"
             )
             self.assertEqual(cursor.fetchone()[0], "text")  # not altered back
+
+
+class FinalLineTests(DatabaseTestCase):
+    """The last line must not read as "no drift" when drift was warned (#1492)."""
+
+    def test_final_line_counts_drift_warnings(self):
+        with connection.cursor() as cursor:
+            cursor.execute("ALTER TABLE website_banner ALTER COLUMN title TYPE text")
+            cursor.execute("ALTER TABLE website_banner ALTER COLUMN landing_page DROP NOT NULL")
+
+        out, err, exc = _run_capture()
+
+        self.assertIsNone(exc)
+        self.assertNotIn("schema matches", out)
+        self.assertIn(
+            "add_missing_model_columns: nothing to add; 2 drift warnings (not repaired)", out
+        )
+
+    def test_one_drift_warning_is_singular(self):
+        with connection.cursor() as cursor:
+            cursor.execute("ALTER TABLE website_banner ALTER COLUMN title TYPE text")
+
+        out, _, _ = _run_capture()
+
+        self.assertIn("nothing to add; 1 drift warning (not repaired)", out)
+
+    def test_matching_schema_still_says_schema_matches(self):
+        out, err, exc = _run_capture()
+
+        self.assertIsNone(exc)
+        self.assertIn("add_missing_model_columns: schema matches the models, nothing to add", out)
+
+    def test_dry_run_final_line(self):
+        with connection.cursor() as cursor:
+            cursor.execute("ALTER TABLE website_banner ALTER COLUMN title TYPE text")
+
+        out = io.StringIO()
+        call_command("add_missing_model_columns", "--dry-run", stdout=out, stderr=io.StringIO())
+
+        self.assertIn("nothing to add; 1 drift warning (not repaired)", out.getvalue())
+        self.assertNotIn("schema matches", out.getvalue())
+
+    def test_command_and_report_agree_on_column_drift(self):
+        """The startup command and the admin report share one drift check."""
+        from website.utils.schema_report import build_schema_report
+
+        with connection.cursor() as cursor:
+            cursor.execute("ALTER TABLE website_banner ALTER COLUMN title TYPE text")
+            cursor.execute("ALTER TABLE website_talk ALTER COLUMN talk_type TYPE varchar")
+            cursor.execute("ALTER TABLE website_news ALTER COLUMN author_id SET NOT NULL")
+            cursor.execute("ALTER TABLE website_person ALTER COLUMN url_name DROP NOT NULL")
+
+        _, err, _ = _run_capture()
+        warned = set()
+        for line in err.splitlines():
+            match = re.match(r"WARNING: (Type|Nullability) drift on (\w+)\.(\w+):", line)
+            if match:
+                kind = "type" if match.group(1) == "Type" else "nullability"
+                warned.add((match.group(2), match.group(3), kind))
+
+        reported = {
+            (entry["table"], entry["columns"][0], entry["kind"])
+            for entry in build_schema_report()["diff"]
+            if entry["kind"] in ("type", "nullability")
+        }
+        self.assertEqual(len(warned), 4)
+        self.assertEqual(warned, reported)

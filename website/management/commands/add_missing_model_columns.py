@@ -38,6 +38,11 @@ What it never does: drop, alter, rename or retype anything. In particular:
 * Columns missing from an existing many-to-many table are not added (e.g.
   sortedm2m's ``sort_value``; ``fix_sortedm2m_columns`` covers that).
 
+When nothing is missing, the last line says either that the schema matches the
+models or, if step 3 warned, ``nothing to add; N drift warnings (not
+repaired)``. The column comparison is shared with the admin Schema report
+(#1492) through ``website/utils/schema_introspection.py``.
+
 Output names tables, columns and types only, never row values; a failure
 reports only the exception class, because database error text can quote
 values. Each transaction sets ``lock_timeout`` so a stale lock cannot hang
@@ -55,11 +60,12 @@ Usage::
 """
 
 import logging
-import re
 
 from django.apps import apps
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
+
+from website.utils.schema_introspection import column_drift, db_columns
 
 _logger = logging.getLogger(__name__)
 
@@ -67,20 +73,6 @@ APP_LABEL = 'website'
 
 # Bounds how long one repair waits for a table lock before giving up.
 LOCK_TIMEOUT = '10s'
-
-
-def _normalize_type(db_type):
-    """Map Django's ``db_type()`` spelling and PostgreSQL's ``format_type()``
-    spelling of a column type to one comparable string.
-
-    >>> _normalize_type('varchar(255)') == _normalize_type('character varying(255)')
-    True
-    """
-    t = db_type.lower().strip()
-    t = re.sub(r'\s*,\s*', ',', t)
-    t = re.sub(r'^varchar\b', 'character varying', t)
-    t = re.sub(r'^char\b', 'character', t)
-    return t
 
 
 class Command(BaseCommand):
@@ -100,6 +92,7 @@ class Command(BaseCommand):
         self._dry_run = options['dry_run']
         self._failures = []
         self._changes = 0
+        self._warnings = 0
 
         models = [
             m for m in apps.get_app_config(APP_LABEL).get_models()
@@ -113,7 +106,16 @@ class Command(BaseCommand):
         self._report_drift(models, tables)
 
         if self._changes == 0 and not self._failures:
-            self._report("add_missing_model_columns: schema matches the models, nothing to add")
+            if self._warnings:
+                plural = '' if self._warnings == 1 else 's'
+                self._report(
+                    f"add_missing_model_columns: nothing to add; {self._warnings} "
+                    f"drift warning{plural} (not repaired)"
+                )
+            else:
+                self._report(
+                    "add_missing_model_columns: schema matches the models, nothing to add"
+                )
         if self._failures:
             raise CommandError(
                 "add_missing_model_columns could not apply: " + "; ".join(self._failures)
@@ -192,23 +194,17 @@ class Command(BaseCommand):
             table = model._meta.db_table
             if table not in tables:
                 continue
-            existing = self._columns(table)
-            for field in model._meta.local_concrete_fields:
-                column = existing.get(field.column)
-                if column is None:
-                    continue
-                db_type, db_nullable = column
-                expected = field.db_type(connection)
-                if expected and _normalize_type(expected) != _normalize_type(db_type):
+            for drift in column_drift(model, self._columns(table)):
+                name = f"{table}.{drift['column']}"
+                if drift['kind'] == 'type':
                     self._warn(
-                        f"Type drift on {table}.{field.column}: database has "
-                        f"{db_type}, model expects {expected} (not repaired)"
+                        f"Type drift on {name}: database has {drift['database']}, "
+                        f"model expects {drift['model']} (not repaired)"
                     )
-                if db_nullable != field.null:
+                else:
                     self._warn(
-                        f"Nullability drift on {table}.{field.column}: database is "
-                        f"{'NULL' if db_nullable else 'NOT NULL'}, model is "
-                        f"{'NULL' if field.null else 'NOT NULL'} (not repaired)"
+                        f"Nullability drift on {name}: database is {drift['database']}, "
+                        f"model is {drift['model']} (not repaired)"
                     )
 
     # -- helpers --------------------------------------------------------------
@@ -225,6 +221,7 @@ class Command(BaseCommand):
         self.stdout.write(message)
 
     def _warn(self, message):
+        self._warnings += 1
         _logger.warning(message)
         self.stderr.write(f"WARNING: {message}")
 
@@ -241,13 +238,4 @@ class Command(BaseCommand):
     @staticmethod
     def _columns(table):
         """Return {column name: (formatted type, is nullable)} for ``table``."""
-        with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull
-                FROM pg_attribute a
-                WHERE a.attrelid = to_regclass(%s) AND a.attnum > 0 AND NOT a.attisdropped
-                """,
-                [connection.ops.quote_name(table)],
-            )
-            return {name: (db_type, nullable) for name, db_type, nullable in cursor.fetchall()}
+        return db_columns(table)

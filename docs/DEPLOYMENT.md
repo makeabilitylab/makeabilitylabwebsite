@@ -26,6 +26,7 @@ This document covers the Makeability Lab website's production infrastructure, de
   - [Data Management](#data-management)
     - [Uploaded Files](#uploaded-files)
     - [Database Access](#database-access)
+    - [Reading a server's schema](#reading-a-servers-schema)
 
 ## Server Overview
 
@@ -403,3 +404,54 @@ ssh recycle.cs.washington.edu
 ```
 
 For routine data management, use the Django admin interface instead.
+
+### Reading a server's schema
+
+There is no shell on the Docker host and no network path to its Postgres, so a
+server's actual schema is read from inside the site (#1492):
+
+1. Log in to `/admin/` as a **superuser** on the server (test or production).
+2. Open the **Data Health dashboard** (linked from the admin home page), then
+   **Schema report** (`/admin/data-health/schema/`).
+
+The page lists how the database differs from the `website` models, in both
+directions: missing and extra tables and columns, type, nullability and
+default differences, primary keys not generated as identity columns, missing
+and extra indexes and constraints (matched by the columns they cover, not by
+name), foreign keys pointing elsewhere, and any model construct the report
+cannot compare. It also shows the `website` rows of `django_migrations` and
+whether the server's `website/migrations/` directory exists and is writable.
+
+**Download full schema (JSON)** returns `schema-report-<env>-<date>.json`, built
+in memory and sent only to your browser (nothing is written on the server). It
+holds every table in the `public` schema, for all apps: columns (type,
+nullability, default, identity, collation), constraints with their definitions,
+indexes with their definitions, the names of sequences and views, the diff,
+every app's `django_migrations` rows and the migration names on disk. Versions
+are under `meta`, so two servers' files can be compared with any JSON diff tool
+outside that key.
+
+What the diff does **not** compare (the raw definitions are in the download):
+a foreign key's `ON DELETE` action, deferrability and `NOT VALID` state, and
+index `INCLUDE` columns beyond reporting the index as different. Indexes are
+matched on columns, operator class, uniqueness, predicate, access method,
+sort direction, nulls ordering and validity; an invalid index is marked
+`-- INVALID` in its entry.
+
+One entry is expected on servers where `fix_sortedm2m_columns` repaired a
+sortedm2m through table: that command adds `sort_value` with `DEFAULT 0`, so
+each such table shows a `default` entry for `sort_value` (database `0`). It is
+accurate and harmless.
+
+If the migration files cannot be read at all, the page says so (and the JSON
+has `migrations.loader_error`, an exception class); the directory facts are
+still shown. A broken dependency graph does not count: the files are listed
+without building it.
+
+It contains **no row data**, but column defaults, check definitions and index
+predicates are SQL and can contain literal values. **Read the file before
+attaching it anywhere public**, such as a GitHub issue.
+
+The startup command `add_missing_model_columns` shares the report's column
+comparison and logs type and nullability drift to `debug.log`; when it only
+warned, its last line reads `nothing to add; N drift warnings (not repaired)`.
