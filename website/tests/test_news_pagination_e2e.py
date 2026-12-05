@@ -9,9 +9,9 @@ Older" form with its spaces intact (the list items are flex containers, which
 drop bare whitespace between children); and that every control is at least
 44 x 44 CSS px.
 
-WHY SKIP-GUARDED: like test_member_e2e.py, this module SKIPS itself when
-Playwright or its browser is missing, so ``python manage.py test website``
-stays green without them.
+The Playwright lifecycle (and the skip when Playwright or Chromium is
+missing) comes from the shared base in e2e_base.py
+(``PlaywrightLiveServerTestCase``).
 
 To run locally / in CI:
     pip install -r requirements-dev.txt
@@ -20,23 +20,11 @@ To run locally / in CI:
         --settings=makeabilitylab.settings_test
 """
 
-import os
-import unittest
 from datetime import date, timedelta
 
-from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.urls import reverse
 
-try:
-    from playwright.sync_api import sync_playwright
-    _PLAYWRIGHT_IMPORT_ERROR = None
-except Exception as exc:  # pragma: no cover - environment dependent
-    sync_playwright = None
-    _PLAYWRIGHT_IMPORT_ERROR = exc
-
-# Playwright's sync API spins up its own subprocess; allow it inside Django's
-# test thread.
-os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "1")
+from website.tests.e2e_base import PlaywrightLiveServerTestCase
 
 # 330 items at 12 per page is 28 pages, about what the live site has.
 NUM_ITEMS = 330
@@ -100,36 +88,7 @@ _COMPACT_GEOMETRY_JS = """
 """
 
 
-@unittest.skipIf(sync_playwright is None,
-                 f"Playwright not installed ({_PLAYWRIGHT_IMPORT_ERROR})")
-class NewsPaginationE2ETests(StaticLiveServerTestCase):
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls._pw = None
-        try:
-            cls._pw = sync_playwright().start()
-            cls._browser = cls._pw.chromium.launch()
-        except Exception as exc:  # browser binary missing, etc.
-            # Stop the driver too, or its subprocess and event loop outlive
-            # this class.
-            try:
-                if cls._pw is not None:
-                    cls._pw.stop()
-            finally:
-                super().tearDownClass()
-            raise unittest.SkipTest(f"Chromium unavailable for Playwright: {exc}")
-
-    @classmethod
-    def tearDownClass(cls):
-        try:
-            try:
-                cls._browser.close()
-            finally:
-                cls._pw.stop()
-        finally:
-            super().tearDownClass()
+class NewsPaginationE2ETests(PlaywrightLiveServerTestCase):
 
     def setUp(self):
         # The live-server case flushes the DB between tests, so seed per test.
