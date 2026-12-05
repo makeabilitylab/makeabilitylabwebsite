@@ -2,7 +2,6 @@
 Hosts general utility functions for Makeability Lab Django website
 """
 
-import datetime
 import random
 import difflib
 import logging
@@ -10,6 +9,7 @@ from urllib.parse import urlparse, parse_qs
 
 # for access to settings variables, see https://docs.djangoproject.com/en/4.0/topics/settings/#using-settings-in-python-code
 from django.conf import settings 
+from django.utils import timezone
 from operator import itemgetter
 import website.utils.timeutils as ml_timeutils
 
@@ -282,7 +282,7 @@ def choose_banners_helper(banners, count):
     banner_weights = []
     total_weight = 0
     for banner in banners:
-        elapsed = (datetime.datetime.now().date() - banner.date_added).days / 31.0
+        elapsed = (timezone.localdate() - banner.date_added).days / 31.0
         if elapsed <= 0:
             elapsed = 1.0 / 31.0
         weight = 1.0 + 1.0 / elapsed

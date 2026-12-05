@@ -88,7 +88,7 @@ def get_active_professors_queryset(prioritized_name=Person.DIRECTOR_NAME):
         title__in=Position.get_prof_titles()
     )
 
-    today = timezone.now().date()
+    today = timezone.localdate()
 
     # Filter Person records to those who:
     # 1. Have a position in our professor positions set
@@ -177,7 +177,7 @@ def get_active_mentors_queryset():
         Title.DESIGNER,
     ]
 
-    today = timezone.now().date()
+    today = timezone.localdate()
 
     # Filter Person records to those who:
     # 1. Have a position with one of the mentor-eligible titles

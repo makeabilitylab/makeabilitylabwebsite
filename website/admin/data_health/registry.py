@@ -106,7 +106,7 @@ def rows_to_csv_response(check):
     for row in check.get_rows():
         writer.writerow(row)
 
-    today = timezone.now().date().isoformat()
+    today = timezone.localdate().isoformat()
     response = HttpResponse(buffer.getvalue(), content_type='text/csv')
     response['Content-Disposition'] = f'attachment; filename="{check.slug}-{today}.csv"'
     return response
