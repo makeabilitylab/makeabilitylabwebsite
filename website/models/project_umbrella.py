@@ -7,7 +7,7 @@ class ProjectUmbrella(models.Model):
 
     ``short_name`` is the value the Projects page filters on: each project card
     lists its umbrellas' short names joined by ``SHORT_NAME_DELIMITER`` and
-    project-listing-filter.js splits them apart again, so ``clean()`` rejects a
+    project-listing-filter.js splits them apart again, so ``clean_fields()`` rejects a
     short name that contains the delimiter (#1488).
 
     Example:
@@ -35,22 +35,33 @@ class ProjectUmbrella(models.Model):
 
     project_count.short_description = 'Project Count'
 
-    def clean(self):
-        """Reject a short name containing the Projects-page topic delimiter.
+    def clean_fields(self, exclude=None):
+        """Also reject a short name containing the Projects-page topic delimiter.
 
-        A model ``clean()`` rather than a field validator, so the field's
-        deconstruction (and therefore every environment's migrations) is
-        unchanged. It runs in the admin form, the only place umbrellas are
-        created; ``objects.create()`` and ``loaddata`` bypass it.
+        Done here rather than in ``clean()`` so the check honours ``exclude``:
+        a ModelForm excludes fields it doesn't render and fields that already
+        failed validation, and for those the instance still holds the stored
+        value, which must not be reported as the submitted one.
+
+        Not a field validator, so the field's deconstruction (and therefore
+        every environment's migrations) is unchanged. It runs in the admin
+        form, the only place umbrellas are created; ``objects.create()`` and
+        ``loaddata`` bypass it.
         """
-        super().clean()
-        if self.SHORT_NAME_DELIMITER in (self.short_name or ""):
-            raise ValidationError({
-                "short_name": (
-                    f'Short names cannot contain "{self.SHORT_NAME_DELIMITER}": the Projects '
-                    'page uses it to separate topics. Try "/" instead (e.g. "AR/VR").'
-                ),
-            })
+        try:
+            super().clean_fields(exclude=exclude)
+        except ValidationError as e:
+            errors = e.error_dict
+        else:
+            errors = {}
+        if ("short_name" not in (exclude or ()) and "short_name" not in errors
+                and self.SHORT_NAME_DELIMITER in self.short_name):
+            errors["short_name"] = [ValidationError(
+                f'Short names cannot contain "{self.SHORT_NAME_DELIMITER}": the Projects '
+                'page uses it to separate topics. Try "/" instead (e.g. "AR/VR").'
+            )]
+        if errors:
+            raise ValidationError(errors)
 
     def __str__(self):
         return self.name

@@ -24,7 +24,7 @@ from website.models import ProjectUmbrella
 from website.tests.base import DatabaseTestCase
 
 
-# The model owns the delimiter (ProjectUmbrella.clean() rejects it in short
+# The model owns the delimiter (ProjectUmbrella.clean_fields() rejects it in short
 # names, #1488). KeywordDelimiterAgreementTests pins the JS to it, and
 # test_card_lists_each_topic_whole splits the rendered template on it.
 KEYWORD_DELIMITER = ProjectUmbrella.SHORT_NAME_DELIMITER

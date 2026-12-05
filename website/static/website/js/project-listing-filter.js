@@ -61,7 +61,7 @@ const ProjectFilter = (function() {
 
   /**
    * Separator between umbrella names in a card's data-project-keywords.
-   * Must match ProjectUmbrella.SHORT_NAME_DELIMITER; ProjectUmbrella.clean()
+   * Must match ProjectUmbrella.SHORT_NAME_DELIMITER; ProjectUmbrella.clean_fields()
    * rejects it in short names (#1488).
    */
   const KEYWORD_DELIMITER = '|';
