@@ -16,10 +16,13 @@ import io
 import re
 from unittest import mock
 
+from django.apps import apps
 from django.core.management import CommandError, call_command
 from django.db import DatabaseError, connection
+from django.test.utils import CaptureQueriesContext
 
-from website.models import Banner, GrantTrackingLink, Keyword, News, Talk
+from website.management.commands.add_missing_model_columns import LOCK_TIMEOUT
+from website.models import Banner, GrantTrackingLink, Keyword, News, Publication, Talk, Video
 from website.tests.base import DatabaseTestCase, fire_deferred_constraints
 
 
@@ -51,11 +54,11 @@ def _run():
     return out.getvalue()
 
 
-def _run_capture():
-    """Run the command; return (stdout, stderr, CommandError or None)."""
+def _run_capture(*args):
+    """Run the command with ``args``; return (stdout, stderr, CommandError or None)."""
     out, err = io.StringIO(), io.StringIO()
     try:
-        call_command("add_missing_model_columns", stdout=out, stderr=err)
+        call_command("add_missing_model_columns", *args, stdout=out, stderr=err)
         exc = None
     except CommandError as e:
         exc = e
@@ -64,8 +67,6 @@ def _run_capture():
 
 def _website_tables():
     """Every table the website app's models (and their auto M2M tables) use."""
-    from django.apps import apps
-
     names = set()
     for model in apps.get_app_config("website").get_models(include_auto_created=True):
         names.add(model._meta.db_table)
@@ -374,3 +375,172 @@ class FinalLineTests(DatabaseTestCase):
         }
         self.assertEqual(len(warned), 4)
         self.assertEqual(warned, reported)
+
+
+# Appears only in the SQL that _fail_second_create_model makes fail on purpose;
+# it must never reach the command's output (database error text can quote values).
+_FAILURE_MARKER = "zz_marker_never_in_output"
+
+
+def _fail_second_create_model():
+    """Patch the schema editor so its second ``create_model`` call fails for real.
+
+    The failure is a genuine database error (a SELECT on a table that does not
+    exist), not a mock exception, so it aborts the transaction the way a real
+    DDL failure would. The first call goes through, so a test can check that
+    the table it created is rolled back with the rest.
+
+    Usage::
+
+        with _fail_second_create_model():
+            out, err, exc = _run_capture()
+    """
+    editor_class = type(connection.schema_editor())
+    original_create_model = editor_class.create_model
+    calls = []
+
+    def create_model(editor, model):
+        calls.append(model)
+        if len(calls) == 2:
+            with connection.cursor() as cursor:
+                cursor.execute(f"SELECT 1 FROM {_FAILURE_MARKER}")
+        return original_create_model(editor, model)
+
+    return mock.patch.object(editor_class, "create_model", create_model)
+
+
+def _tables_in_command_order(*tables):
+    """Return ``tables`` in the order the command visits their models."""
+    order = [
+        m._meta.db_table
+        for m in apps.get_app_config("website").get_models()
+        if not m._meta.proxy and m._meta.managed
+    ]
+    return sorted(tables, key=order.index)
+
+
+class TablePhaseAndLockTests(DatabaseTestCase):
+    """The table phase, its interaction with the column phase, and lock_timeout (#1491)."""
+
+    def _drop_two_tables(self):
+        """Drop two model tables; return their names in the command's order."""
+        for model in (GrantTrackingLink, Keyword):
+            with connection.schema_editor() as editor:
+                editor.delete_model(model)
+        names = _tables_in_command_order(
+            GrantTrackingLink._meta.db_table, Keyword._meta.db_table
+        )
+        self.assertFalse(set(names) & _tables())
+        return names
+
+    def test_table_phase_failure_creates_nothing_and_is_reported(self):
+        """All missing tables are one transaction: if one fails, none is created,
+        including the one whose create_model already succeeded."""
+        names = self._drop_two_tables()
+
+        with _fail_second_create_model():
+            out, err, exc = _run_capture()
+
+        self.assertIsNotNone(exc)
+        self.assertIn(
+            f"Could not create tables {', '.join(names)} (ProgrammingError)", str(exc)
+        )
+        self.assertFalse(set(names) & _tables())
+        self.assertNotIn("Created table", out)
+        for blob in (out, err, str(exc)):
+            self.assertNotIn(_FAILURE_MARKER, blob)
+        # The savepoint was rolled back; the test's transaction still works.
+        self.assertEqual(Banner.objects.count(), 0)
+
+    def test_column_repairs_still_run_after_a_table_phase_failure(self):
+        """A failed table phase is reported, but missing columns on existing
+        tables are still added, and the still-missing tables are skipped rather
+        than producing a column failure each."""
+        names = self._drop_two_tables()
+        _drop_field(Banner, "video_original")
+
+        with _fail_second_create_model():
+            out, err, exc = _run_capture()
+
+        self.assertIsNotNone(exc)
+        self.assertIn(f"Could not create tables {', '.join(names)}", str(exc))
+        self.assertIn("video_original", _columns("website_banner"))
+        self.assertIn("Added column website_banner.video_original", out)
+        self.assertFalse(set(names) & _tables())
+        for blob in (out, err, str(exc)):
+            self.assertNotIn("Could not add column", blob)
+
+    def test_dry_run_with_a_missing_table_changes_nothing(self):
+        through_table = Talk.authors.through._meta.db_table
+        with connection.schema_editor() as editor:
+            editor.delete_model(GrantTrackingLink)
+            editor.delete_model(Talk.authors.through)
+        before = _tables()
+
+        out, err, exc = _run_capture("--dry-run")
+
+        self.assertIsNone(exc, (out, err))
+        self.assertEqual(before, _tables())
+        self.assertIn(f"[dry run] would create table {GrantTrackingLink._meta.db_table}", out)
+        self.assertIn(f"[dry run] would create table {through_table}", out)
+        self.assertNotIn("Created table", out)
+        self.assertNotIn("would add column", out)
+        self.assertNotIn("schema matches", out)
+
+    def test_lock_timeout_is_set_in_both_phases(self):
+        """Each table-phase and column-phase transaction sets lock_timeout
+        before its DDL, so a stale lock cannot hang container startup."""
+        with connection.schema_editor() as editor:
+            editor.delete_model(GrantTrackingLink)
+        _drop_field(Banner, "video_original")
+        _drop_field(Banner, "video_conversion_error")
+        lock_sql = f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'"
+
+        with CaptureQueriesContext(connection) as ctx:
+            out, err, exc = _run_capture()
+
+        self.assertIsNone(exc, (out, err))
+        sequence = []
+        for query in ctx.captured_queries:
+            sql = query["sql"]
+            if sql.startswith(lock_sql):
+                sequence.append("lock")
+            elif sql.startswith("CREATE TABLE"):
+                sequence.append("create table")
+            elif "ADD COLUMN" in sql:
+                sequence.append("add column")
+        self.assertEqual(
+            sequence,
+            ["lock", "create table", "lock", "add column", "lock", "add column"],
+        )
+
+    def test_fk_column_to_a_table_created_in_the_same_run(self):
+        """The table phase runs first, so a missing FK column can point at a
+        table that was itself missing at the start of the run."""
+        _drop_field(Publication, "video")
+        projects_table = Video.projects.through._meta.db_table
+        with connection.cursor() as cursor:
+            cursor.execute(f'DROP TABLE "{projects_table}"')
+            cursor.execute('DROP TABLE "website_video" CASCADE')
+
+        out, err, exc = _run_capture()
+
+        self.assertIsNone(exc, (out, err))
+        self.assertIn("Created table website_video", out)
+        self.assertIn("Added column website_publication.video_id", out)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT contype, confrelid::regclass::text FROM pg_constraint "
+                "WHERE conrelid = 'website_publication'::regclass "
+                "AND conkey = ARRAY[(SELECT attnum FROM pg_attribute "
+                "WHERE attrelid = 'website_publication'::regclass "
+                "AND attname = 'video_id')]::smallint[]"
+            )
+            constraints = set(cursor.fetchall())
+        self.assertIn(("f", "website_video"), constraints)
+        # The one-to-one's unique constraint references no table: confrelid is
+        # 0, which ::regclass::text renders as "-".
+        self.assertIn(("u", "-"), constraints)
+        Video.objects.create(title="A video")
+        fire_deferred_constraints()
+
