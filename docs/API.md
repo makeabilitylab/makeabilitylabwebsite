@@ -63,8 +63,13 @@ results.forEach(p => {
 
 ### Projects — `GET /api/v1/projects/`
 
-Only **publicly visible** projects (`is_visible=True`). Detail and
-sub-resources are keyed by `short_name`:
+Only **publicly visible** projects (`is_visible=True`).
+
+> `end_date` alone does not always give the site's Active/Past status: while
+> the site's inactivity rule is on, a project can show as Past with
+> `end_date: null` (#1473).
+
+Detail and sub-resources are keyed by `short_name`:
 
 - `GET /api/v1/projects/<short_name>/` — summary, about, website, dates,
   keywords, umbrellas, `thumbnail` (cropped **1000×600**) and `image_original`.

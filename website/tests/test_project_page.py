@@ -14,13 +14,17 @@ in the rendered HTML, so we can assert on the markup here. The desktop sidebar
 (`.project-sidebar`) must keep rendering unchanged. See #1271.
 """
 
+import re
 from datetime import date
+from pathlib import Path
 
+from django.conf import settings
+from django.test import SimpleTestCase
 from django.urls import reverse
 
 from website.models import Grant, ProjectRole, Sponsor
 from website.models.project_role import LeadProjectRoleTypes
-from website.tests.base import DatabaseTestCase
+from website.tests.base import PAST_CHIP_RE, DatabaseTestCase
 from website.tests.factories import image_upload
 
 
@@ -140,5 +144,72 @@ class ProjectPageMobileMetaEmptyTests(DatabaseTestCase):
         self.assertEqual(response.status_code, 200)
         html = response.content.decode()
         # Ended project → "Past" status (#1473), no Team overflow disclosure.
-        self.assertIn('project-chip--status">Past<', html)
+        self.assertRegex(html, PAST_CHIP_RE)
         self.assertNotIn("project-team-more", html)
+
+
+class ProjectPageStatusChipCssTests(SimpleTestCase):
+    """The Past chip class in the template has a working CSS rule (#1490).
+
+    Reads the stylesheets as text, so it can't prove the rendered colour (the
+    Pa11y CI scan of ``demo-ended-tall`` covers that, report-only). It does pin
+    that there is exactly one rule for the selector; that it is real CSS, not a
+    comment; that it sits at the top level, unscoped and not inside a media
+    query; that it sets all three Past colours as complete declarations; and
+    that those tokens exist.
+    """
+
+    CSS_DIR = Path(settings.BASE_DIR) / "website" / "static" / "website" / "css"
+    SELECTOR = ".project-chip--status.project-chip--status-past"
+    # (CSS property, design token) pairs the Past rule must set.
+    DECLARATIONS = (
+        ("background", "--color-status-past-bg"),
+        ("color", "--color-status-past-text"),
+        ("border-color", "--color-status-past-border"),
+    )
+
+    @classmethod
+    def _css_without_comments(cls, name):
+        css = (cls.CSS_DIR / name).read_text(encoding="utf-8")
+        return re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+
+    def _past_rule(self):
+        """Return (body, brace depth) of the one Past chip rule in project.css.
+
+        The selector must start its rule (after a ``}`` or the start of the
+        file), so a scoped copy such as ``.parent .project-chip--status...``
+        doesn't count, and there must be exactly one such rule, so a later
+        copy can't quietly override it.
+        """
+        css = self._css_without_comments("project.css")
+        pattern = r"(?:\A|\})\s*" + re.escape(self.SELECTOR) + r"\s*\{([^}]*)\}"
+        matches = list(re.finditer(pattern, css))
+        self.assertEqual(len(matches), 1,
+                         f"expected exactly one top-level {self.SELECTOR} rule")
+        self.assertEqual(css.count(self.SELECTOR), 1,
+                         f"{self.SELECTOR} appears in more than one selector")
+        match = matches[0]
+        before = css[:match.start(1)]
+        # The rule's own opening brace is in `before`; discount it.
+        return match.group(1), before.count("{") - before.count("}") - 1
+
+    def test_past_rule_is_top_level(self):
+        # Compound selector so source order can never leave a Past chip green;
+        # top level so it applies at every width.
+        _, depth = self._past_rule()
+        self.assertEqual(depth, 0, "Past chip rule is nested (e.g. in @media)")
+
+    def test_past_rule_sets_past_colours(self):
+        body, _ = self._past_rule()
+        for prop, token in self.DECLARATIONS:
+            # Each declaration must follow the rule start or a semicolon, and end
+            # with a semicolon or the rule end: a missing semicolon makes the
+            # browser drop both neighbouring declarations.
+            self.assertRegex(
+                body, rf"(?:\A|;)\s*{prop}\s*:\s*var\({token}\)\s*(?:;|\Z)")
+
+    def test_past_tokens_are_defined(self):
+        tokens_css = self._css_without_comments("design-tokens.css")
+        for _, token in self.DECLARATIONS:
+            # Not preceded by a name character, so "--old--color-..." doesn't count.
+            self.assertRegex(tokens_css, rf"(?<![\w-]){token}\s*:")

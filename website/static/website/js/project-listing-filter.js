@@ -59,7 +59,11 @@ const ProjectFilter = (function() {
   /** Animation duration in milliseconds */
   const FADE_DURATION = 500; // Match with CSS transition duration for .project-card
 
-  /** Separator between umbrella names in a card's data-project-keywords */
+  /**
+   * Separator between umbrella names in a card's data-project-keywords.
+   * Must match ProjectUmbrella.SHORT_NAME_DELIMITER; ProjectUmbrella.clean_fields()
+   * rejects it in short names (#1488).
+   */
   const KEYWORD_DELIMITER = '|';
 
 

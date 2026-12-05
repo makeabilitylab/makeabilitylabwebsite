@@ -1,6 +1,5 @@
 from django.db import models
-
-from datetime import date, datetime, timedelta
+from django.utils import timezone
 
 import website.utils.ml_utils as ml_utils 
 
@@ -42,7 +41,7 @@ class Video(models.Model):
         """
         if self.date is None:
             return None
-        age_td = datetime.now().date() - self.date # calculate age as a timedelta object
+        age_td = timezone.localdate() - self.date # calculate age as a timedelta object
         age_in_ms = age_td.total_seconds() * 1000 # conver to milliseconds
         return int(age_in_ms)
 

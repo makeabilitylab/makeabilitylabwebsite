@@ -19,8 +19,8 @@ Media is not served by the test server (DEBUG is off), so the video requests
 are intercepted and answered with a 404. Only whether a request was made
 matters here.
 
-Skip-guarded like ``test_member_e2e.py``: the module skips when Playwright or
-its Chromium is missing. Run with:
+Skip-guarded like every e2e module: it skips when Playwright or its Chromium
+is missing (see ``e2e_base.py``). Run with:
 
     python manage.py test website.tests.test_hero_carousel_e2e \
         --settings=makeabilitylab.settings_test
@@ -29,19 +29,10 @@ its Chromium is missing. Run with:
 import os
 import shutil
 import tempfile
-import unittest
 
-from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.test import override_settings
 
-try:
-    from playwright.sync_api import sync_playwright
-    _PLAYWRIGHT_IMPORT_ERROR = None
-except Exception as exc:  # pragma: no cover - environment dependent
-    sync_playwright = None
-    _PLAYWRIGHT_IMPORT_ERROR = exc
-
-os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "1")
+from website.tests.e2e_base import PlaywrightLiveServerTestCase
 
 # How long to give the page to (not) request something before asserting.
 SETTLE_MS = 1500
@@ -59,26 +50,8 @@ def _png_upload(name="poster.png"):
     return SimpleUploadedFile(name, buffer.getvalue(), content_type="image/png")
 
 
-class _BrowserMixin:
-    """One Chromium per class; a temp MEDIA_ROOT per test."""
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        try:
-            cls._pw = sync_playwright().start()
-            cls._browser = cls._pw.chromium.launch()
-        except Exception as exc:  # browser binary missing, etc.
-            super().tearDownClass()
-            raise unittest.SkipTest(f"Chromium unavailable for Playwright: {exc}")
-
-    @classmethod
-    def tearDownClass(cls):
-        try:
-            cls._browser.close()
-            cls._pw.stop()
-        finally:
-            super().tearDownClass()
+class _TempMediaRootMixin:
+    """A temp MEDIA_ROOT per test."""
 
     def setUp(self):
         super().setUp()
@@ -89,9 +62,7 @@ class _BrowserMixin:
         self.addCleanup(override.disable)
 
 
-@unittest.skipIf(sync_playwright is None,
-                 f"Playwright not installed ({_PLAYWRIGHT_IMPORT_ERROR})")
-class HeroCarouselVideoLoadingE2ETests(_BrowserMixin, StaticLiveServerTestCase):
+class HeroCarouselVideoLoadingE2ETests(_TempMediaRootMixin, PlaywrightLiveServerTestCase):
     """Banners with an image: the image is the poster, so their videos are
     gated on reduced motion and the inactive ones don't preload."""
 
@@ -185,9 +156,7 @@ class HeroCarouselVideoLoadingE2ETests(_BrowserMixin, StaticLiveServerTestCase):
 FIXTURE_MP4 = os.path.join(os.path.dirname(__file__), "fixtures", "hero_frame.mp4")
 
 
-@unittest.skipIf(sync_playwright is None,
-                 f"Playwright not installed ({_PLAYWRIGHT_IMPORT_ERROR})")
-class HeroVideoWithoutImageE2ETests(_BrowserMixin, StaticLiveServerTestCase):
+class HeroVideoWithoutImageE2ETests(_TempMediaRootMixin, PlaywrightLiveServerTestCase):
     """A video banner with no image has no poster, so it is never gated: its
     first frame is the only thing that can fill the hero. Gating it would leave
     a black hero for reduced-motion visitors and for anyone who pauses (#1477
@@ -234,9 +203,7 @@ class HeroVideoWithoutImageE2ETests(_BrowserMixin, StaticLiveServerTestCase):
         self._wait_for_frame(page, 1)
 
 
-@unittest.skipIf(sync_playwright is None,
-                 f"Playwright not installed ({_PLAYWRIGHT_IMPORT_ERROR})")
-class BannerVideoSizeCheckE2ETests(_BrowserMixin, StaticLiveServerTestCase):
+class BannerVideoSizeCheckE2ETests(_TempMediaRootMixin, PlaywrightLiveServerTestCase):
     """banner_video_size_check.js on the banner admin form."""
 
     def setUp(self):

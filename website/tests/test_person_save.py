@@ -84,7 +84,7 @@ class PersonBioDatetimeModifiedTests(DatabaseTestCase):
 
     def test_set_on_create(self):
         person = self.make_person()
-        self.assertEqual(person.bio_datetime_modified, timezone.now().date())
+        self.assertEqual(person.bio_datetime_modified, timezone.localdate())
 
     def test_updated_when_bio_changes(self):
         person = self.make_person(bio="original bio")
@@ -97,7 +97,7 @@ class PersonBioDatetimeModifiedTests(DatabaseTestCase):
         person.bio = "a brand new bio"
         person.save()
 
-        self.assertEqual(person.bio_datetime_modified, timezone.now().date())
+        self.assertEqual(person.bio_datetime_modified, timezone.localdate())
 
     def test_not_bumped_when_bio_unchanged(self):
         person = self.make_person(bio="stable bio")
