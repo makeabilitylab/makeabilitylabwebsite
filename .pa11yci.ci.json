@@ -16,6 +16,8 @@
     "http://localhost:8000/publications/",
     "http://localhost:8000/projects/",
     "http://localhost:8000/news/",
+    "http://localhost:8000/news/?page=6",
+    "http://localhost:8000/news/?page=11",
     "http://localhost:8000/awards/",
     "http://localhost:8000/project/demo-active-tall/",
     "http://localhost:8000/member/demolovelace/",

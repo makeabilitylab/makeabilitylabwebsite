@@ -16,11 +16,17 @@ author so the byline path renders too.
 News.save() derives the slug from the title, so the detail URLs are stable:
 "Demo News One" -> /news/demo-news-one/.
 
+It also adds 118 short, authorless filler items ("Demo News 004" to "Demo News
+121"), 121 in all, so the listing has 11 pages and the Pa11y sweep can scan the
+pager (#1486): 11 is the smallest page count where a middle page (``?page=6``)
+shows both ellipses. The fillers are dated before the three named items, so
+those stay newest (first on /news/ and on the home page).
+
 This file lives in management/commands/ so Django auto-discovers it, but it's
 explicitly a dev/test tool — don't wire it into docker-entrypoint.sh.
 """
 
-from datetime import date
+from datetime import date, timedelta
 
 from django.core.management.base import BaseCommand
 
@@ -29,6 +35,9 @@ class Command(BaseCommand):
     help = "Seed a few demo news items (for local visual testing and the Pa11y CI sweep)."
 
     _TITLES = ["Demo News One", "Demo News Two", "Demo News Three"]
+
+    # Total demo items, named ones included: 11 pages at 12 per page (#1486).
+    _TOTAL = 121
 
     def handle(self, *args, **opts):
         from website.models import News, Person
@@ -54,5 +63,18 @@ class Command(BaseCommand):
                 author=author,
             )
             self.stdout.write(f"  ✓ /news/{news.slug}/")
+
+        # Filler items for the pager, one day apart going back from the end
+        # of 2023. Zero-padded titles keep the slugs and order deterministic.
+        for n in range(len(self._TITLES) + 1, self._TOTAL + 1):
+            News.objects.create(
+                title=f"Demo News {n:03d}",
+                content="<p>Demo filler news item for the paginated listing.</p>",
+                date=date(2023, 12, 31) - timedelta(days=n),
+                author=None,
+            )
+        self.stdout.write(
+            f"  ✓ {self._TOTAL - len(self._TITLES)} filler items "
+            f"({News.objects.filter(title__startswith='Demo News').count()} demo items in all)")
 
         self.stdout.write(self.style.SUCCESS("Done."))
