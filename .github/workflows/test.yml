@@ -44,7 +44,7 @@ jobs:
       REQUIRE_FFMPEG: "1"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Mirror the Dockerfile's system deps: ImageMagick + Ghostscript power the
       # PDF→thumbnail path that Artifact.save() runs (exercised by the Talk
@@ -57,7 +57,7 @@ jobs:
           sudo cp imagemagick-policy.xml /etc/ImageMagick-6/policy.xml
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
           cache: pip
@@ -144,7 +144,7 @@ jobs:
       DJANGO_ENV: DEBUG
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Same ImageMagick/Ghostscript deps as `test` — the Talk fixtures the e2e
       # tests create run Artifact.save()'s PDF->thumbnail path.
@@ -155,7 +155,7 @@ jobs:
           sudo cp imagemagick-policy.xml /etc/ImageMagick-6/policy.xml
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
           cache: pip
@@ -166,7 +166,7 @@ jobs:
       # Cache the downloaded browser keyed on the pinned Playwright version, so
       # only the first run (or a version bump) pays the ~120 MB download.
       - name: Cache Playwright browser
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ hashFiles('requirements-dev.txt') }}
@@ -217,7 +217,7 @@ jobs:
       DJANGO_SETTINGS_MODULE: makeabilitylab.settings_test
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # ImageMagick + Ghostscript power the PDF->thumbnail path the demo
       # publications hit on save; libpq-dev builds psycopg2.
@@ -228,7 +228,7 @@ jobs:
           sudo cp imagemagick-policy.xml /etc/ImageMagick-6/policy.xml
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
           cache: pip
