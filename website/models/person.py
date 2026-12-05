@@ -281,10 +281,13 @@ class Person(models.Model):
         # ).aggregate(total_time=Sum('time_worked'))['total_time']
 
         # Calculate the total time worked as the sum of (end_date - start_date) for each role
-        # If end_date is None, use the current date/time
+        # If end_date is None (an ongoing role), use the site's today. It must be a
+        # date, not timezone.now(): a datetime would add the hours since UTC
+        # midnight, and the UTC date is a day ahead in the Pacific evening (#1479).
         total_time_worked = roles.annotate(
             time_worked=ExpressionWrapper(
-                Coalesce(F('end_date'), timezone.now()) - F('start_date'),
+                Coalesce(F('end_date'), Value(timezone.localdate(), output_field=fields.DateField()))
+                - F('start_date'),
                 output_field=fields.DurationField()
             )
         ).aggregate(total_time=Sum('time_worked'))['total_time']
@@ -417,15 +420,17 @@ class Person(models.Model):
         That is, they may have started as high school students then left the lab
         then returned as a grad student. A cached property."""
         
-        # True if any MEMBER position has an end_date on or before today (i.e. it
-        # has ended). Evaluated in Python over self.position_set.all() so a
-        # prefetched position_set (admin changelist / Role filter) avoids a
-        # per-row query; matches the prior DB filter (end_date < now()), where a
-        # same-day end_date also counted as ended.
-        today = timezone.now().date()
+        # True if any MEMBER position has ended, i.e. its end_date is before the
+        # site's today. The last day itself still counts as in the lab, as in
+        # Position.is_alumni_member and Position.is_current_member. This is the rule the
+        # DB filter had before #1346 (end_date__lt=timezone.now(), which Django
+        # compares as the site date). Evaluated in Python over
+        # self.position_set.all() so a prefetched position_set (admin changelist
+        # / Role filter) avoids a per-row query.
+        today = timezone.localdate()
         return any(position.role == Role.MEMBER
                    and position.end_date is not None
-                   and position.end_date <= today
+                   and position.end_date < today
                    for position in self.position_set.all())
 
     @cached_property
@@ -718,9 +723,9 @@ class Person(models.Model):
         if self.pk is not None: # checks if this is an existing object
             orig = Person.objects.get(pk=self.pk)
             if orig.bio != self.bio:
-                self.bio_datetime_modified = timezone.now().date()
+                self.bio_datetime_modified = timezone.localdate()
         else:
-            self.bio_datetime_modified = timezone.now().date()
+            self.bio_datetime_modified = timezone.localdate()
 
         # Star Wars fallback images: open here, close after super().save()
         # has had a chance to read+copy them into media storage. A plain

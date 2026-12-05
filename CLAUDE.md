@@ -192,6 +192,12 @@ News items use `django-ckeditor`. Uploaded files via CKEditor land under `media/
   prod once as a comment printed on every award card, fixed in 2.14.2) — when
   adding or editing a `{# … #}`, confirm it stays on one line.
 - Prefer clarity over cleverness; mark placeholders and TODOs clearly.
+- **"Today" is `timezone.localdate()`.** Never write `timezone.now().date()`:
+  that is the UTC date, which is already tomorrow from 16:00 (17:00 in summer)
+  Pacific (#1479). `website/tests/test_site_date.py` fails on any `now().date()`
+  in the shipped packages. Existing `date.today()` calls are site-local (Django
+  sets `TZ` from `TIME_ZONE`), but tests that patch `django.utils.timezone.now`
+  can't freeze them, so prefer `timezone.localdate()` in new code.
 
 ## Pull request conventions (from CONTRIBUTING.md)
 

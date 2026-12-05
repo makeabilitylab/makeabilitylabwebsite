@@ -830,7 +830,7 @@ class Project(models.Model):
             time_worked = ExpressionWrapper(
                 Coalesce(
                     F('projectrole__end_date'),
-                    Value(timezone.now().date(), output_field=fields.DateField()),
+                    Value(timezone.localdate(), output_field=fields.DateField()),
                 ) - F('projectrole__start_date'),
                 output_field=fields.DurationField()
             )
