@@ -175,7 +175,7 @@ jobs:
         run: python -m playwright install --with-deps chromium
 
       - name: Run end-to-end tests
-        run: python manage.py test website.tests.test_member_e2e website.tests.test_hero_carousel_e2e website.tests.test_project_listing_e2e --settings=makeabilitylab.settings_test --verbosity=2
+        run: python manage.py test website.tests.test_member_e2e website.tests.test_hero_carousel_e2e website.tests.test_project_listing_e2e website.tests.test_news_pagination_e2e --settings=makeabilitylab.settings_test --verbosity=2
 
   # Accessibility sweep (Pa11y + Axe, WCAG 2.0 AA). CONTRIBUTING requires Pa11y
   # on UI changes but nothing enforced it (#1278 item 6). This wires it in.
