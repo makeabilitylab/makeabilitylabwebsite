@@ -93,6 +93,8 @@ _COMPACT_GEOMETRY_JS = """
     label: pick(box(nav.querySelector('.news-pagination-label'))),
     older: pick(box(nav.querySelector('.news-pagination-next > a'))),
     currentBackground: getComputedStyle(current).backgroundColor,
+    currentBorder: getComputedStyle(current).borderTopColor,
+    currentTextAlign: getComputedStyle(current).textAlign,
   };
 }
 """
@@ -112,9 +114,11 @@ class NewsPaginationE2ETests(StaticLiveServerTestCase):
         except Exception as exc:  # browser binary missing, etc.
             # Stop the driver too, or its subprocess and event loop outlive
             # this class.
-            if cls._pw is not None:
-                cls._pw.stop()
-            super().tearDownClass()
+            try:
+                if cls._pw is not None:
+                    cls._pw.stop()
+            finally:
+                super().tearDownClass()
             raise unittest.SkipTest(f"Chromium unavailable for Playwright: {exc}")
 
     @classmethod
@@ -221,6 +225,8 @@ class NewsPaginationE2ETests(StaticLiveServerTestCase):
                         self.assertAlmostEqual(g["older"]["right"], nav["right"], delta=1)
                         self.assertLess(g["older"]["right"] - g["older"]["left"], 80)
                     self.assertEqual(g["currentBackground"], "rgba(0, 0, 0, 0)")
+                    self.assertEqual(g["currentBorder"], "rgba(0, 0, 0, 0)")
+                    self.assertEqual(g["currentTextAlign"], "center")
 
     def test_compact_pager_does_not_overlap_with_larger_text(self):
         """
@@ -228,9 +234,14 @@ class NewsPaginationE2ETests(StaticLiveServerTestCase):
         and Older still sit side by side: the label wraps rather than sliding
         under the links (#1504 review 1, finding 1).
         """
-        # Not checked: a 32px root font at 320px on a middle page. There,
-        # Newer (130px) + Older (116px) + two 24px gaps is 294px before the
-        # label, against a 290px-wide pager, so no single row fits.
+        # Not checked: very large text on narrow screens, where the single
+        # row cannot fit. On middle pages the label still overlaps Older at
+        # a 30px root font up to about 330px wide, at 32px up to about 350px
+        # (at 320px: Newer 130px + Older 116px + two 24px gaps is 294px
+        # against a 290px pager), and at 40px up to about 430px. Only the
+        # 32px/320px middle-page cell of the grid below falls in that band.
+        # A stacked layout for that band is an open design question (#1504
+        # review 2).
         cases = [(f, w, n) for f in (20, 24, 32) for w in (320, 375)
                  for n in (1, 14, NUM_PAGES)
                  if not (f == 32 and w == 320 and 1 < n < NUM_PAGES)]
@@ -245,3 +256,9 @@ class NewsPaginationE2ETests(StaticLiveServerTestCase):
                     self.assertGreaterEqual(g["label"]["left"] + 0.5, g["newer"]["right"], g)
                 if g["older"]:
                     self.assertLessEqual(g["label"]["right"], g["older"]["left"] + 0.5, g)
+                # And everything stays inside the pager: no control pushed
+                # off-screen or making the page scroll sideways.
+                nav = g["nav"]
+                for b in boxes + [g["label"]]:
+                    self.assertGreaterEqual(b["left"] + 0.5, nav["left"], g)
+                    self.assertLessEqual(b["right"], nav["right"] + 0.5, g)
