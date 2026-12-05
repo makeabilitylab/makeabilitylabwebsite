@@ -30,7 +30,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PA11Y_CI_CONFIG = REPO_ROOT / ".pa11yci.ci.json"
 
 # find_spec locates the package without importing it (importing would need settings).
+# A namespace spec (e.g. only a stale __pycache__ dir left after an uninstall) has
+# no origin, so treat it as "not installed" too.
 _TOOLBAR_SPEC = importlib.util.find_spec("debug_toolbar")
+_TOOLBAR_INSTALLED = _TOOLBAR_SPEC is not None and _TOOLBAR_SPEC.origin is not None
 
 
 def _toolbar_host_id():
@@ -49,9 +52,18 @@ def _toolbar_host_id():
     return match.group(1)
 
 
-@skipUnless(_TOOLBAR_SPEC is not None, "django-debug-toolbar is not installed")
+@skipUnless(_TOOLBAR_INSTALLED, "django-debug-toolbar is not installed")
 class Pa11yCiConfigHidesToolbarTests(SimpleTestCase):
-    """``.pa11yci.ci.json`` must hide the toolbar's real outermost element."""
+    """``.pa11yci.ci.json`` must hide the toolbar's real outermost element.
+
+    The config deliberately lists only the host id (``#djDebugRoot``), not the
+    inner ``#djDebug``. ``_toolbar_host_id()`` returns the first double-quoted
+    ``id="..."`` in ``base.html``; if a future template drops or reformats the
+    host's id, that falls through to the inner ``#djDebug``, and the test fails
+    instead of passing by accident. This is a guard for a report-only job, not a
+    full HTML or CSS-selector parser: per-URL ``hideElements`` overrides and
+    compound selectors such as ``div#djDebugRoot`` are not handled.
+    """
 
     def test_hide_elements_includes_installed_toolbar_host(self):
         config = json.loads(PA11Y_CI_CONFIG.read_text(encoding="utf-8"))
