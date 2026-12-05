@@ -11,12 +11,13 @@ The regression these pin: when Chromium failed to launch, the old code raised
 ``SkipTest`` without stopping the Playwright driver, and the still-running
 driver made every later e2e class skip with a misleading asyncio error.
 
-Note: a nested ``TestSuite.run()`` also runs unittest's module-level fixtures
-and ``doModuleCleanups()``. Nothing in ``website/`` registers any today; if
-something ever does, these tests would run it early.
+A nested ``TestSuite.run()`` also runs the module-level fixtures and
+``doModuleCleanups()`` for the module its tests appear to come from, so each
+Probe is given a synthetic ``__module__``: that keeps the nested run from
+draining module cleanups registered by real tests.
 """
 
-import re
+import ast
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -37,9 +38,23 @@ def _run_probe(base=unittest.TestCase):
         def test_x(self):
             ran.append(True)
 
+    # Not a real module, so the nested run has no module fixtures or cleanups
+    # of ours to run (see the module docstring).
+    Probe.__module__ = "__e2e_base_probe__"
+
     result = unittest.TestResult()
     unittest.TestSuite([Probe("test_x")]).run(result)
     return result, ran
+
+
+def _recording_base(reached):
+    """A TestCase base whose setUpClass records that it was reached."""
+    class Base(unittest.TestCase):
+        @classmethod
+        def setUpClass(cls):
+            reached.append(True)
+            super().setUpClass()
+    return Base
 
 
 def _fake_driver():
@@ -76,11 +91,13 @@ class PlaywrightBrowserMixinTests(SimpleTestCase):
 
     def test_happy_path_closes_browser_before_stopping_driver(self):
         pw = _fake_driver()
+        reached = []
         with mock.patch(_TARGET) as sync_playwright:
             sync_playwright.return_value.start.return_value = pw
-            result, ran = _run_probe()
+            result, ran = _run_probe(base=_recording_base(reached))
 
         self.assertTrue(result.wasSuccessful())
+        self.assertEqual(reached, [True], "super().setUpClass() was not called")
         self.assertEqual(result.skipped, [])
         self.assertEqual(ran, [True])
         teardown = [name for name, _args, _kwargs in pw.mock_calls
@@ -89,17 +106,10 @@ class PlaywrightBrowserMixinTests(SimpleTestCase):
 
     def test_playwright_not_installed_skips_before_super_setup(self):
         reached = []
-
-        class Base(unittest.TestCase):
-            @classmethod
-            def setUpClass(cls):
-                reached.append(True)
-                super().setUpClass()
-
         with mock.patch(_TARGET, None), \
                 mock.patch.object(e2e_base, "_PLAYWRIGHT_IMPORT_ERROR",
                                   ModuleNotFoundError("No module named 'playwright'")):
-            result, ran = _run_probe(base=Base)
+            result, ran = _run_probe(base=_recording_base(reached))
 
         self.assertEqual(len(result.skipped), 1)
         self.assertIn("Playwright not installed", result.skipped[0][1])
@@ -117,15 +127,80 @@ class PlaywrightBrowserMixinTests(SimpleTestCase):
         self.assertEqual(result.errors, [])
         self.assertEqual(ran, [])
 
+    def test_stop_failure_on_skip_path_is_reported_not_swallowed(self):
+        pw = _fake_driver()
+        pw.chromium.launch.side_effect = RuntimeError("Executable doesn't exist")
+        pw.stop.side_effect = RuntimeError("driver stop failed")
+        with mock.patch(_TARGET) as sync_playwright:
+            sync_playwright.return_value.start.return_value = pw
+            result, ran = _run_probe()
+
+        self.assertEqual(len(result.skipped), 1)
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("setUpClass", str(result.errors[0][0]))
+        self.assertIn("driver stop failed", result.errors[0][1])
+        self.assertEqual(ran, [])
+
+
+def _playwright_imports(source):
+    """Return the line numbers where ``source`` imports playwright.
+
+    Parses the code rather than matching text, so a docstring that mentions
+    ``import playwright`` is ignored, and ``import os, playwright`` and
+    ``importlib.import_module("playwright...")`` are caught.
+    """
+    def is_playwright(name):
+        return name == "playwright" or name.startswith("playwright.")
+
+    lines = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            if any(is_playwright(alias.name) for alias in node.names):
+                lines.append(node.lineno)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and is_playwright(node.module or ""):
+                lines.append(node.lineno)
+        elif isinstance(node, ast.Call) and node.args:
+            func = node.func
+            name = getattr(func, "attr", None) or getattr(func, "id", None)
+            arg = node.args[0]
+            if (name in ("import_module", "__import__")
+                    and isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+                    and is_playwright(arg.value)):
+                lines.append(node.lineno)
+    return lines
+
 
 class E2EModulesUseSharedBaseTests(SimpleTestCase):
     """Test modules get Playwright only through ``e2e_base``, which owns its lifecycle."""
 
     def test_no_test_module_imports_playwright(self):
         tests_dir = Path(__file__).resolve().parent
-        pattern = re.compile(r"^\s*(from|import)\s+playwright\b", re.MULTILINE)
-        offenders = sorted(p.name for p in tests_dir.glob("test_*.py")
-                           if pattern.search(p.read_text(encoding="utf-8")))
-        self.assertEqual(offenders, [],
-                         "Subclass PlaywrightLiveServerTestCase from "
-                         "website/tests/e2e_base.py instead of importing playwright")
+        offenders = []
+        for path in sorted(tests_dir.rglob("test_*.py")):
+            for lineno in _playwright_imports(path.read_text(encoding="utf-8")):
+                offenders.append(f"{path.relative_to(tests_dir)}:{lineno}")
+        self.assertEqual(
+            offenders, [],
+            "Test modules must not import playwright. Subclass "
+            "PlaywrightLiveServerTestCase from website/tests/e2e_base.py; if a "
+            "test needs a Playwright name (e.g. expect or TimeoutError), "
+            "re-export it from e2e_base.py and import it from there.")
+
+    def test_import_detector(self):
+        """Pins what the guard above treats as a playwright import."""
+        cases = {
+            '"""\nimport playwright is mentioned in prose\n"""\n': [],
+            "# from playwright.sync_api import expect\n": [],
+            "import playwrightish\n": [],
+            "from .playwright import x\n": [],
+            "import playwright\n": [1],
+            "import os, playwright.sync_api\n": [1],
+            "from playwright.sync_api import sync_playwright\n": [1],
+            "def f():\n    from playwright.sync_api import expect\n": [2],
+            "import importlib\nimportlib.import_module('playwright.sync_api')\n": [2],
+            "__import__('playwright')\n": [1],
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(_playwright_imports(source), expected)
