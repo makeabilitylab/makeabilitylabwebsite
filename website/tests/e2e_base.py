@@ -47,25 +47,33 @@ class PlaywrightBrowserMixin:
     Sets ``cls._pw`` (the driver) and ``cls._browser`` (Chromium). It does not
     depend on the live server, so it can be unit-tested on a plain
     ``unittest.TestCase``.
+
+    Teardown is done with class cleanups, not a ``tearDownClass`` override:
+    unittest runs them both after the class's tests and when ``setUpClass``
+    raises (``SkipTest`` included), and each runs even if another fails. So a
+    failed Chromium launch still stops the driver, and a failing
+    ``browser.close()`` cannot skip ``pw.stop()``. On the normal path the
+    order is ``browser.close``, ``pw.stop``, then Django's live-server
+    shutdown.
     """
 
     @classmethod
     def setUpClass(cls):
+        # Checked before super().setUpClass() so no live server is started.
+        if sync_playwright is None:
+            raise unittest.SkipTest(f"Playwright not installed ({_PLAYWRIGHT_IMPORT_ERROR})")
         super().setUpClass()
         try:
             cls._pw = sync_playwright().start()
+            cls.addClassCleanup(cls._pw.stop)
             cls._browser = cls._pw.chromium.launch()
+            cls.addClassCleanup(cls._browser.close)
         except Exception as exc:  # browser binary missing, etc.
+            # Kept for parity with the old code. unittest runs the class
+            # cleanups (server thread, settings, driver) itself; this only
+            # rebalances available_apps. Do not add teardown work here.
             super().tearDownClass()
             raise unittest.SkipTest(f"Chromium unavailable for Playwright: {exc}")
-
-    @classmethod
-    def tearDownClass(cls):
-        try:
-            cls._browser.close()
-            cls._pw.stop()
-        finally:
-            super().tearDownClass()
 
 
 class PlaywrightLiveServerTestCase(PlaywrightBrowserMixin, StaticLiveServerTestCase):
