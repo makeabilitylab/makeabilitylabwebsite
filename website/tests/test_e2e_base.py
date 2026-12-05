@@ -18,6 +18,7 @@ draining module cleanups registered by real tests.
 """
 
 import ast
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -147,7 +148,10 @@ def _playwright_imports(source):
 
     Parses the code rather than matching text, so a docstring that mentions
     ``import playwright`` is ignored, and ``import os, playwright`` and
-    ``importlib.import_module("playwright...")`` are caught.
+    ``importlib.import_module("playwright...")`` are caught. ``source`` may be
+    bytes, so a BOM or coding cookie is honored as when Python imports it.
+    It does not chase every spelling (keyword arguments, aliases, variables);
+    it is a guard against the ordinary imports, not a sandbox.
     """
     def is_playwright(name):
         return name == "playwright" or name.startswith("playwright.")
@@ -168,18 +172,29 @@ def _playwright_imports(source):
                     and isinstance(arg, ast.Constant) and isinstance(arg.value, str)
                     and is_playwright(arg.value)):
                 lines.append(node.lineno)
-    return lines
+    return sorted(set(lines))
+
+
+def _find_playwright_imports(tests_dir):
+    """Return ``"relative/path.py:line"`` for every playwright import in the
+    test modules under ``tests_dir``, subpackages included.
+
+    Scans Django's default discovery pattern, ``test*.py``. Helpers that are
+    not test modules (``e2e_base.py``) are deliberately not scanned.
+    """
+    tests_dir = Path(tests_dir)
+    offenders = []
+    for path in sorted(tests_dir.rglob("test*.py")):
+        for lineno in _playwright_imports(path.read_bytes()):
+            offenders.append(f"{path.relative_to(tests_dir).as_posix()}:{lineno}")
+    return offenders
 
 
 class E2EModulesUseSharedBaseTests(SimpleTestCase):
     """Test modules get Playwright only through ``e2e_base``, which owns its lifecycle."""
 
     def test_no_test_module_imports_playwright(self):
-        tests_dir = Path(__file__).resolve().parent
-        offenders = []
-        for path in sorted(tests_dir.rglob("test_*.py")):
-            for lineno in _playwright_imports(path.read_text(encoding="utf-8")):
-                offenders.append(f"{path.relative_to(tests_dir)}:{lineno}")
+        offenders = _find_playwright_imports(Path(__file__).resolve().parent)
         self.assertEqual(
             offenders, [],
             "Test modules must not import playwright. Subclass "
@@ -200,7 +215,33 @@ class E2EModulesUseSharedBaseTests(SimpleTestCase):
             "def f():\n    from playwright.sync_api import expect\n": [2],
             "import importlib\nimportlib.import_module('playwright.sync_api')\n": [2],
             "__import__('playwright')\n": [1],
+            "def f():\n    import playwright\nimport playwright\n": [2, 3],
+            "import playwright; from playwright import sync_api\n": [1],
+            b"\xef\xbb\xbfimport playwright\n": [1],
         }
         for source, expected in cases.items():
             with self.subTest(source=source):
                 self.assertEqual(_playwright_imports(source), expected)
+
+    def test_scan_covers_subpackages_and_test_star(self):
+        """Pins the guard's wiring: it walks subpackages, scans ``test*.py``
+        (Django's default pattern), reads bytes, and skips non-test helpers."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "sub").mkdir()
+            files = {
+                "test_clean.py": "import os\n",
+                "test_top.py": "import os\nfrom playwright.sync_api import expect\n",
+                "tests.py": "import playwright\n",
+                "sub/test_nested.py": "import playwright\n",
+                "e2e_helper.py": "import playwright\n",
+            }
+            for name, source in files.items():
+                (root / name).write_text(source, encoding="utf-8")
+            # A UTF-8 BOM, which Python imports fine; read as text it would
+            # not parse.
+            (root / "test_bom.py").write_bytes(b"\xef\xbb\xbfimport playwright\n")
+
+            self.assertEqual(_find_playwright_imports(root),
+                             ["sub/test_nested.py:1", "test_bom.py:1",
+                              "test_top.py:2", "tests.py:1"])
