@@ -14,8 +14,10 @@ and ``test_project_activity.py``: patch ``django.utils.timezone.now``, which
 
 The patch does not freeze ``date.today()`` or naive ``datetime.now()``. Those
 already give the site date (Django sets ``TZ`` from ``TIME_ZONE``), but a test
-can't freeze them, which is why ``video.py`` and ``ml_utils.py`` have no frozen
-test here and rely on :class:`NowDateGuardTests` instead.
+can't freeze them. ``video.py`` and ``ml_utils.py`` used naive
+``datetime.now().date()`` before #1479, so no frozen test could fail first on
+them; they now call ``timezone.localdate()``, and ``Video.get_age_in_ms`` has a
+frozen test below. :class:`NowDateGuardTests` keeps the old form out.
 """
 
 import datetime
@@ -157,12 +159,18 @@ class SiteDateTests(FrozenClockMixin, DatabaseTestCase):
         person, project = self.make_ongoing_role()
         self.assertEqual(person.get_total_time_on_project(project), timedelta(days=2))
 
+    # Video age (website/models/video.py)
+
+    def test_video_age_counts_from_site_date(self):
+        video = self.make_video(date=SITE_TODAY - timedelta(days=7))
+        self.assertEqual(video.get_age_in_ms(), timedelta(days=7) / timedelta(milliseconds=1))
+
 
 class DateFieldPrepTests(SimpleTestCase):
     """Pin the Django conversion that some "today" lookups rely on.
 
     A ``DateField`` lookup given an aware datetime converts it to the date in
-    the current time zone, not the UTC date. That is why
+    the default time zone (``TIME_ZONE``), not the UTC date. That is why
     ``filter(end_date__gt=timezone.now())`` in ``sponsor_admin.py`` is already
     correct, and it defined the alumni rule before #1346 (``end_date__lt=now``).
     """
@@ -181,7 +189,9 @@ SHIPPED_ROOTS = ("website", "makeabilitylab", "image_cropping",
                  "sortedm2m_filter_horizontal_widget", "ckeditor_uploader",
                  "scripts", "manage.py")
 SKIP_DIRS = {"tests", "migrations", "__pycache__"}
-NOW_DATE_RE = re.compile(r"now\(\s*\)\s*\.date\(\s*\)")
+# Any now(...).date(), arguments included: datetime.now(timezone.utc).date()
+# is the UTC date written out explicitly.
+NOW_DATE_RE = re.compile(r"now\([^)]*\)\s*\.date\(\s*\)")
 
 
 def _shipped_python_files():
@@ -217,7 +227,8 @@ class NowDateGuardTests(SimpleTestCase):
     needs no allowlist.
 
     Limits: the guard is a line regex, so it misses a split form such as
-    ``n = timezone.now(); n.date()``, and it only scans :data:`SHIPPED_ROOTS`.
+    ``n = timezone.now(); n.date()``, and it also matches the banned form in a
+    comment or docstring (reword those). It only scans :data:`SHIPPED_ROOTS`.
     """
 
     def test_no_now_date_in_shipped_code(self):
@@ -230,15 +241,28 @@ class NowDateGuardTests(SimpleTestCase):
             offenders, [],
             "`now().date()` found. `timezone.now().date()` is the UTC date, which "
             "is tomorrow in the Pacific evening. Use `timezone.localdate()` for "
-            "the site's today (#1479):\n  " + "\n  ".join(offenders),
+            "the site's today (#1479). A hit in a comment or docstring counts "
+            "too; reword it:\n  " + "\n  ".join(offenders),
         )
 
     def test_detector_flags_now_date_and_passes_localdate(self):
         self.assertEqual(_now_date_lines("today = timezone.now().date()"), [1])
         self.assertEqual(_now_date_lines("today = datetime.now().date()"), [1])
         self.assertEqual(_now_date_lines("x = datetime.datetime.now( ).date( )"), [1])
+        self.assertEqual(_now_date_lines("x = datetime.now(timezone.utc).date()"), [1])
+        self.assertEqual(_now_date_lines("x = datetime.now(tz=utc).date()"), [1])
         self.assertEqual(_now_date_lines("today = timezone.localdate()"), [])
         self.assertEqual(_now_date_lines("stamp = timezone.now()"), [])
+
+    def test_scan_reads_known_shipped_files(self):
+        # Keeps the guard from passing vacuously: a broken glob or a dropped
+        # root would scan nothing and report no offenders.
+        scanned = {path.relative_to(REPO_ROOT).as_posix() for path in _shipped_python_files()}
+        for expected in ("website/models/person.py", "website/admin/utils.py",
+                         "makeabilitylab/settings.py", "manage.py"):
+            self.assertIn(expected, scanned)
+        self.assertFalse(any("/tests/" in name or "/migrations/" in name
+                             for name in scanned), "tests/migrations must be skipped")
 
     def test_every_shipped_root_exists(self):
         missing = [name for name in SHIPPED_ROOTS if not (REPO_ROOT / name).exists()]
