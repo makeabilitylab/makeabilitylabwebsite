@@ -125,6 +125,14 @@ class NewsPagerWindowTests(_PagerMixin, TestCase):
         self.assertNotIn("Older", nav)
         self.assertIn(1, self.page_links(nav))
 
+    def test_newer_and_older_links(self):
+        """Newer and Older keep their targets and accessible names."""
+        nav = self.pager(self.get_page("?page=20"))
+        self.assertRegex(
+            nav, r'<a href="\?page=19"\s+aria-label="Go to newer news \(page 19\)">Newer</a>')
+        self.assertRegex(
+            nav, r'<a href="\?page=21"\s+aria-label="Go to older news \(page 21\)">Older</a>')
+
     def test_current_item_names_page_and_total(self):
         nav = self.pager(self.get_page("?page=20"))
         current = [h for a, h in self.items(nav) if 'aria-current="page"' in h]
@@ -198,3 +206,36 @@ class NewsPagerSinglePageTests(_PagerMixin, TestCase):
             for i in range(PER_PAGE)
         ])
         self.assertIsNone(self.pager(self.get_page("")))
+
+
+class SeedDemoNewsPagerTests(_PagerMixin, TestCase):
+    """
+    seed_demo_news makes exactly enough items for the pager states that
+    .pa11yci.ci.json scans (#1504 review 1, finding 4). ``get_page`` falls back
+    silently to the last page, so a drift in the seed count or the page size
+    would otherwise make CI's Pa11y scan a different pager without failing.
+    """
+
+    def test_seed_matches_pa11y_ci_urls(self):
+        import io
+        import json
+        from pathlib import Path
+
+        from django.conf import settings
+        from django.core.management import call_command
+
+        call_command("seed_demo_news", stdout=io.StringIO())
+        config = json.loads(
+            (Path(settings.BASE_DIR) / ".pa11yci.ci.json").read_text())
+        news_pages = sorted(
+            int(u.rsplit("=", 1)[1]) for u in config["urls"]
+            if "/news/?page=" in u)
+        self.assertEqual(news_pages, [6, 11])
+
+        middle = self.get_page("?page=6")
+        self.assertEqual(middle.context["news"].number, 6)
+        self.assertEqual(len(self.ellipses(self.pager(middle))), 2)
+
+        last = self.get_page("?page=11")
+        self.assertEqual(last.context["news"].number, 11)
+        self.assertEqual(last.context["news"].paginator.num_pages, 11)

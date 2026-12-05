@@ -68,8 +68,31 @@ _MEASURE_JS = """
     label: label ? label.innerText.trim() : null,
     targets: targets.map(el => {
       const r = el.getBoundingClientRect();
-      return {text: el.innerText.trim(), w: r.width, h: r.height};
+      const visible = el.querySelector('.news-pagination-label') || el;
+      return {text: visible.innerText.trim(), w: r.width, h: r.height};
     }),
+    // Horizontal space between consecutive visible controls, left to right.
+    gaps: targets.slice(1).map((el, i) =>
+        el.getBoundingClientRect().left - targets[i].getBoundingClientRect().right),
+  };
+}
+"""
+
+# Compact-layout geometry: where Newer, the label and Older sit inside the
+# pager list, and the current item's computed background.
+_COMPACT_GEOMETRY_JS = """
+() => {
+  const nav = document.querySelector('.news-pagination');
+  const box = el => el ? el.getBoundingClientRect() : null;
+  const pick = r => r && {left: r.left, right: r.right, center: (r.left + r.right) / 2};
+  const current = nav.querySelector('.news-pagination-current > span');
+  return {
+    nav: pick(box(nav)),
+    newer: pick(box(nav.querySelector('.news-pagination-prev > a'))),
+    current: pick(box(current)),
+    label: pick(box(nav.querySelector('.news-pagination-label'))),
+    older: pick(box(nav.querySelector('.news-pagination-next > a'))),
+    currentBackground: getComputedStyle(current).backgroundColor,
   };
 }
 """
@@ -82,18 +105,25 @@ class NewsPaginationE2ETests(StaticLiveServerTestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        cls._pw = None
         try:
             cls._pw = sync_playwright().start()
             cls._browser = cls._pw.chromium.launch()
         except Exception as exc:  # browser binary missing, etc.
+            # Stop the driver too, or its subprocess and event loop outlive
+            # this class.
+            if cls._pw is not None:
+                cls._pw.stop()
             super().tearDownClass()
             raise unittest.SkipTest(f"Chromium unavailable for Playwright: {exc}")
 
     @classmethod
     def tearDownClass(cls):
         try:
-            cls._browser.close()
-            cls._pw.stop()
+            try:
+                cls._browser.close()
+            finally:
+                cls._pw.stop()
         finally:
             super().tearDownClass()
 
@@ -108,13 +138,25 @@ class NewsPaginationE2ETests(StaticLiveServerTestCase):
             for i in range(NUM_ITEMS)
         ])
 
-    def _measure(self, width, page_number):
+    def _measure(self, width, page_number, script=_MEASURE_JS, root_font_px=None):
+        """
+        Open ``?page=page_number`` at ``width`` and run ``script``.
+        ``root_font_px`` stands in for a larger browser default font size, set
+        before first layout (the approach test_project_listing_e2e uses).
+        """
         page = self._browser.new_page(viewport={"width": width, "height": 900})
         try:
+            if root_font_px is not None:
+                page.add_init_script(
+                    "document.addEventListener('DOMContentLoaded', () => {"
+                    "  const s = document.createElement('style');"
+                    f"  s.textContent = 'html {{ font-size: {root_font_px}px !important; }}';"
+                    "  document.head.appendChild(s);"
+                    "});")
             page.goto(f"{self.live_server_url}{reverse('website:news_listing')}"
                       f"?page={page_number}")
             page.wait_for_selector(".news-pagination")
-            return page.evaluate(_MEASURE_JS)
+            return page.evaluate(script)
         finally:
             page.close()
 
@@ -153,3 +195,45 @@ class NewsPaginationE2ETests(StaticLiveServerTestCase):
                     self.assertEqual(m["label"], str(n))
                     self.assertLessEqual(m["visibleItems"], 11)
                     self.assertGreater(m["visibleNumbers"], 0)
+                    # Bootstrap 3 pulls each box 1px left; the reset keeps
+                    # the full 4px gap (--space-1) between boxes.
+                    for gap in m["gaps"]:
+                        self.assertGreaterEqual(round(gap, 1), 4, m["gaps"])
+
+    def test_compact_layout_pins_newer_left_label_centre_older_right(self):
+        """
+        The compact grid puts Newer at the left edge, the label in the centre
+        and Older at the right edge, on every page, so Older does not move on
+        page 1 where Newer is absent. The current page reads as plain text.
+        """
+        for width in (320, 768):
+            for n in PAGES:
+                with self.subTest(width=width, page=n):
+                    g = self._measure(width, n, script=_COMPACT_GEOMETRY_JS)
+                    nav = g["nav"]
+                    self.assertAlmostEqual(g["current"]["center"], nav["center"], delta=1)
+                    if n > 1:
+                        self.assertAlmostEqual(g["newer"]["left"], nav["left"], delta=1)
+                    if n < NUM_PAGES:
+                        self.assertAlmostEqual(g["older"]["right"], nav["right"], delta=1)
+                    self.assertEqual(g["currentBackground"], "rgba(0, 0, 0, 0)")
+
+    def test_compact_pager_does_not_overlap_with_larger_text(self):
+        """
+        With a larger browser default font (rem sizes grow), Newer, the label
+        and Older still sit side by side: the label wraps rather than sliding
+        under the links (#1504 review 1, finding 1).
+        """
+        for root_font_px in (20, 24, 32):
+            for width in (320, 375):
+                for n in (1, 14, NUM_PAGES):
+                    with self.subTest(font=root_font_px, width=width, page=n):
+                        g = self._measure(width, n, script=_COMPACT_GEOMETRY_JS,
+                                          root_font_px=root_font_px)
+                        boxes = [b for b in (g["newer"], g["current"], g["older"]) if b]
+                        for left, right in zip(boxes, boxes[1:]):
+                            self.assertLessEqual(left["right"], right["left"] + 0.5, g)
+                        if g["newer"]:
+                            self.assertGreaterEqual(g["label"]["left"] + 0.5, g["newer"]["right"], g)
+                        if g["older"]:
+                            self.assertLessEqual(g["label"]["right"], g["older"]["left"] + 0.5, g)
