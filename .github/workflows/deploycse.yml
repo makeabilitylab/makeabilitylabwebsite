@@ -50,4 +50,12 @@ jobs:
         if: vars.SKIP_DEPLOY_PREFLIGHT != 'true'
         run: docker compose run --rm --no-deps -T website python scripts/preflight_settings.py
 
-      - run: docker compose up -d
+      # RUNNER_TRACKING_ID="": at the end of a job the Actions runner kills every
+      # process still carrying the job's RUNNER_TRACKING_ID ("Cleaning up orphan
+      # processes"). With Docker the containers belong to the daemon, so nothing
+      # of ours is hit. With rootless Podman (prod since 2026-12-04) the
+      # containers' conmon and rootlessport processes are children of this step,
+      # so the runner killed them and the site answered 503 seconds after a
+      # green deploy. Clearing the variable for this one command leaves them
+      # running. Harmless under Docker.
+      - run: RUNNER_TRACKING_ID="" docker compose up -d
