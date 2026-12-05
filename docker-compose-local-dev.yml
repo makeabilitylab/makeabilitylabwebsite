@@ -145,6 +145,13 @@ services:
 
     restart: always
 
+    environment:
+      # "true" turns on the project inactivity rule (#1473, settings.py), as the
+      # deploy workflows do on the servers via docker-compose.yml. Passed through
+      # from your shell; empty (off) by default. See docs/DEPLOYMENT.md,
+      # "Environment Variables", for how to set it (#1490).
+      - ML_PROJECT_INACTIVITY_PAST_ENABLED=${ML_PROJECT_INACTIVITY_PAST_ENABLED:-}
+
     ports:
       # Map container port 8000 (Django's default) to localhost:8571.
       # The '127.0.0.1:' prefix ensures only local connections are accepted

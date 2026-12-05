@@ -144,7 +144,9 @@ document.addEventListener('DOMContentLoaded', function() {
       sit above the description without pushing it down the page.
       {% endcomment %}
       <div class="project-mobile-meta project-meta-chips">
-        <span class="project-chip project-chip--status">{% if project.is_past %}Past{% else %}Active{% endif %}</span>
+        {% with is_past=project.is_past %}
+          <span class="project-chip project-chip--status{% if is_past %} project-chip--status-past{% endif %}">{% if is_past %}Past{% else %}Active{% endif %}</span>
+        {% endwith %}
         {% if date_str %}<span class="project-chip">{{ date_str }}</span>{% endif %}
         {% if num_contributors %}<span class="project-chip">{{ num_contributors }} contributor{{ num_contributors|pluralize }}</span>{% endif %}
       </div>

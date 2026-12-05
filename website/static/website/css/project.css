@@ -753,12 +753,21 @@
   white-space: nowrap;
 }
 
-/* The status chip uses the same green for Active and Past (the class is not
-   conditional); only its text differs. */
+/* Status chip: green for Active. Past chips also carry
+   .project-chip--status-past (#1490) and turn grey. The text ("Active" /
+   "Past") carries the state, so colour is never the only cue. */
 .project-chip--status {
   background: var(--color-status-active-bg);
   color: var(--color-status-active-text);
   border-color: var(--color-status-active-border);
+}
+
+/* Compound selector so this always beats the green above, whatever the
+   source order. */
+.project-chip--status.project-chip--status-past {
+  background: var(--color-status-past-bg);
+  color: var(--color-status-past-text);
+  border-color: var(--color-status-past-border);
 }
 
 /* --- Labeled info-list (Links / Team / Funding) ---------------------------- */

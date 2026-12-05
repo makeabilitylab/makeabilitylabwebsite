@@ -51,7 +51,7 @@ THUMBNAIL NOTES:
 {% load thumbnail %}
 {% load ml_tags %}
 
-{# data-project-keywords: umbrella short names joined by "|", matched whole by project-listing-filter.js (#1474). #}
+{# data-project-keywords: umbrella short names joined by "|", matched whole by project-listing-filter.js (#1474); ProjectUmbrella.clean_fields() rejects "|" in short names (#1488). #}
 <article class="project-card" 
          role="listitem"
          data-project-keywords="{% for project_umbrella in project.project_umbrellas.all %}{{ project_umbrella.short_name }}{% if not forloop.last %}|{% endif %}{% endfor %}">

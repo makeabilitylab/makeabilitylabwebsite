@@ -14,6 +14,7 @@ coverage incrementally. See #1267 for the broader plan.
 
 from datetime import date as _date
 
+from django.db import connection
 from django.test import TestCase
 
 from website.tests.factories import (
@@ -25,6 +26,25 @@ from website.tests.factories import (
     VideoFactory,
     image_upload,
 )
+
+# A project-page status chip reading "Past" whose class list includes both
+# project-chip--status and the Past colour class project-chip--status-past
+# (#1490), in any order. Used with assertRegex on rendered HTML.
+PAST_CHIP_RE = (r'class="(?=(?:[^"]*\s)?project-chip--status[\s"])'
+                r'(?=(?:[^"]*\s)?project-chip--status-past[\s"])[^"]*">Past<')
+
+
+def fire_deferred_constraints():
+    """Fire the test transaction's pending deferred constraint checks now.
+
+    Inserts in a test transaction queue deferred FK checks, and PostgreSQL
+    refuses ALTER TABLE on a table with pending trigger events. Call this
+    after creating rows and before running DDL on their tables. (Outside
+    tests, schema changes run in their own transactions, so this only matters
+    here.)
+    """
+    with connection.cursor() as cursor:
+        cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
 
 class DatabaseTestCase(TestCase):

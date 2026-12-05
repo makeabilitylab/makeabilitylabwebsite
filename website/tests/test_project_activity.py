@@ -38,7 +38,7 @@ from django.utils import timezone
 from website.models import Project, ProjectRole, ProjectUmbrella
 from website.models.project import INACTIVE_AFTER_DAYS, inactivity_past_enabled
 from website.models.project_role import LeadProjectRoleTypes
-from website.tests.base import DatabaseTestCase
+from website.tests.base import PAST_CHIP_RE, DatabaseTestCase
 from website.tests.factories import PosterFactory
 
 
@@ -196,9 +196,12 @@ class ProjectActivityViewTests(FrozenClockTestCase):
 
     def test_project_page_chip(self):
         html = self.client.get(reverse("website:project", args=["dormantone"])).content.decode()
-        self.assertIn('project-chip--status">Past<', html)
+        # Past chips carry their own colour class (#1490); class order may vary.
+        self.assertRegex(html, PAST_CHIP_RE)
         html = self.client.get(reverse("website:project", args=["pinnedone"])).content.decode()
         self.assertIn('project-chip--status">Active<', html)
+        # The Active chip keeps the green and never gets the Past class.
+        self.assertNotIn("project-chip--status-past", html)
 
 
 class ProjectActivityHealthCheckTests(FrozenClockTestCase):

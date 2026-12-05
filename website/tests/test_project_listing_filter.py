@@ -24,9 +24,10 @@ from website.models import ProjectUmbrella
 from website.tests.base import DatabaseTestCase
 
 
-# Must match KEYWORD_DELIMITER in website/static/website/js/project-listing-filter.js
-# (pinned by KeywordDelimiterAgreementTests below).
-KEYWORD_DELIMITER = "|"
+# The model owns the delimiter (ProjectUmbrella.clean_fields() rejects it in short
+# names, #1488). KeywordDelimiterAgreementTests pins the JS to it, and
+# test_card_lists_each_topic_whole splits the rendered template on it.
+KEYWORD_DELIMITER = ProjectUmbrella.SHORT_NAME_DELIMITER
 
 FILTER_JS = (Path(settings.BASE_DIR) / "website" / "static" / "website" / "js"
              / "project-listing-filter.js")
