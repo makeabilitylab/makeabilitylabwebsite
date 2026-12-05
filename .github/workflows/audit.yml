@@ -39,8 +39,8 @@ jobs:
   python-deps:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: Install pip-audit
@@ -85,7 +85,7 @@ jobs:
   docker-image:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # --pull so the scan sees the current base image, as a fresh deploy build
       # would, rather than a stale local layer.
       - name: Build the image
