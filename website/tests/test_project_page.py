@@ -15,13 +15,17 @@ in the rendered HTML, so we can assert on the markup here. The desktop sidebar
 """
 
 from datetime import date
+from pathlib import Path
 
+from django.conf import settings
+from django.test import SimpleTestCase
 from django.urls import reverse
 
 from website.models import Grant, ProjectRole, Sponsor
 from website.models.project_role import LeadProjectRoleTypes
 from website.tests.base import DatabaseTestCase
 from website.tests.factories import image_upload
+from website.tests.test_project_activity import PAST_CHIP_RE
 
 
 class ProjectPageMobileMetaTests(DatabaseTestCase):
@@ -140,5 +144,21 @@ class ProjectPageMobileMetaEmptyTests(DatabaseTestCase):
         self.assertEqual(response.status_code, 200)
         html = response.content.decode()
         # Ended project → "Past" status (#1473), no Team overflow disclosure.
-        self.assertIn('project-chip--status">Past<', html)
+        self.assertRegex(html, PAST_CHIP_RE)
         self.assertNotIn("project-team-more", html)
+
+
+class ProjectPageStatusChipCssTests(SimpleTestCase):
+    """The Past chip class in the template has a matching CSS rule (#1490).
+
+    Pins the plumbing only, not the rendered colour; the Pa11y CI scan of
+    ``demo-ended-tall`` at mobile width checks the colours themselves.
+    """
+
+    PROJECT_CSS = (Path(settings.BASE_DIR) / "website" / "static" / "website"
+                   / "css" / "project.css")
+
+    def test_past_chip_has_compound_selector_rule(self):
+        css = self.PROJECT_CSS.read_text(encoding="utf-8")
+        # Compound selector so source order can never leave a Past chip green.
+        self.assertIn(".project-chip--status.project-chip--status-past", css)
