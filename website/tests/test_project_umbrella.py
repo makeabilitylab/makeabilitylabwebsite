@@ -30,6 +30,24 @@ class ShortNameDelimiterValidationTests(SimpleTestCase):
         self.assertIn('"|"', message)
         self.assertIn("AR/VR", message)  # suggests the safe alternative
 
+    def test_delimiter_error_is_merged_with_other_field_errors(self):
+        # The delimiter error is added to, not substituted for, the errors
+        # from the stock field validation (#1488 review 2).
+        umbrella = ProjectUmbrella(name="x" * 300, short_name="A|B")
+        with self.assertRaises(ValidationError) as ctx:
+            umbrella.full_clean()
+        self.assertIn("name", ctx.exception.message_dict)
+        self.assertIn("short_name", ctx.exception.message_dict)
+
+    def test_direct_clean_fields_call_honours_exclude(self):
+        # Called directly, exclude may be None or a list (full_clean() always
+        # passes a set), and it must reach the stock field validation too.
+        with self.assertRaises(ValidationError) as ctx:
+            ProjectUmbrella(name="n", short_name="A|B").clean_fields()
+        self.assertIn("short_name", ctx.exception.message_dict)
+        ProjectUmbrella(name="n", short_name="A|B").clean_fields(exclude=["short_name"])
+        ProjectUmbrella(name="x" * 300, short_name="A/B").clean_fields(exclude=["name"])
+
     def test_missing_short_name_gives_only_the_field_error(self):
         # None and "" fail the field's own validation; the delimiter check
         # must not crash on them or pile its message on top.
