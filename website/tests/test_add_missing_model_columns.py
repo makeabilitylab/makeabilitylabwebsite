@@ -18,7 +18,7 @@ from unittest import mock
 
 from django.apps import apps
 from django.core.management import CommandError, call_command
-from django.db import DatabaseError, connection
+from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.test.utils import CaptureQueriesContext
 
 from website.management.commands.add_missing_model_columns import LOCK_TIMEOUT
@@ -489,7 +489,17 @@ class TablePhaseAndLockTests(DatabaseTestCase):
 
     def test_lock_timeout_is_set_in_both_phases(self):
         """Each table-phase and column-phase transaction sets lock_timeout
-        before its DDL, so a stale lock cannot hang container startup."""
+        before its DDL, so a stale lock cannot hang container startup.
+
+        ``SET LOCAL`` lasts only until its transaction ends, and does nothing
+        in autocommit (how the command runs on the servers). So the statement
+        must sit inside the same transaction as the DDL. This test runs inside
+        DatabaseTestCase's transaction, where every ``atomic()`` the command
+        opens is a savepoint, so the expected order for each repair is
+        savepoint, lock, DDL, release.
+        """
+        # '0' turns the timeout off in PostgreSQL.
+        self.assertRegex(LOCK_TIMEOUT, r"^[1-9][0-9]*(ms|s|min)$")
         with connection.schema_editor() as editor:
             editor.delete_model(GrantTrackingLink)
         _drop_field(Banner, "video_original")
@@ -503,7 +513,13 @@ class TablePhaseAndLockTests(DatabaseTestCase):
         sequence = []
         for query in ctx.captured_queries:
             sql = query["sql"]
-            if sql.startswith(lock_sql):
+            if sql.startswith("SAVEPOINT"):
+                sequence.append("savepoint")
+            elif sql.startswith("RELEASE SAVEPOINT"):
+                sequence.append("release")
+            elif sql.startswith("ROLLBACK TO SAVEPOINT"):
+                sequence.append("rollback")
+            elif sql.startswith(lock_sql):
                 sequence.append("lock")
             elif sql.startswith("CREATE TABLE"):
                 sequence.append("create table")
@@ -511,17 +527,17 @@ class TablePhaseAndLockTests(DatabaseTestCase):
                 sequence.append("add column")
         self.assertEqual(
             sequence,
-            ["lock", "create table", "lock", "add column", "lock", "add column"],
+            ["savepoint", "lock", "create table", "release"]
+            + ["savepoint", "lock", "add column", "release"] * 2,
         )
 
     def test_fk_column_to_a_table_created_in_the_same_run(self):
         """The table phase runs first, so a missing FK column can point at a
         table that was itself missing at the start of the run."""
         _drop_field(Publication, "video")
-        projects_table = Video.projects.through._meta.db_table
-        with connection.cursor() as cursor:
-            cursor.execute(f'DROP TABLE "{projects_table}"')
-            cursor.execute('DROP TABLE "website_video" CASCADE')
+        with connection.schema_editor() as editor:
+            editor.delete_model(Video)  # its M2M tables too; CASCADE drops FKs to it
+        self.assertNotIn("website_video", _tables())
 
         out, err, exc = _run_capture()
 
@@ -541,6 +557,15 @@ class TablePhaseAndLockTests(DatabaseTestCase):
         # The one-to-one's unique constraint references no table: confrelid is
         # 0, which ::regclass::text renders as "-".
         self.assertIn(("u", "-"), constraints)
-        Video.objects.create(title="A video")
+        # The new key works on writes: a real video is accepted, a missing one refused.
+        video = Video.objects.create(title="A video")
+        publication = self.make_publication(video=video)
         fire_deferred_constraints()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE website_publication SET video_id = %s WHERE id = %s",
+                    [video.pk + 1000, publication.pk],
+                )
+            fire_deferred_constraints()
 
