@@ -9,9 +9,10 @@ mobile ``<select>`` sends a value the cards don't contain. They also check the
 one layout promise the sidebar makes: the "Topics" hairline and the "Active
 Projects" hairline sit on the same line.
 
-WHY SKIP-GUARDED: like test_member_e2e.py, this module SKIPS itself when
+WHY SKIP-GUARDED: like every e2e module, this one SKIPS itself when
 Playwright or its browser is missing, so ``python manage.py test website``
-stays green without them.
+stays green without them. The skip and the browser lifecycle live in
+e2e_base.py (``PlaywrightLiveServerTestCase``).
 
 To run locally / in CI:
     pip install -r requirements-dev.txt
@@ -23,46 +24,14 @@ Pages are opened with ``reduced_motion="reduce"`` so the filter hides cards
 immediately (adds ``.is-hidden``) instead of after its 500 ms fade.
 """
 
-import os
-import unittest
 from datetime import date
 
-from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.urls import reverse
 
-try:
-    from playwright.sync_api import sync_playwright
-    _PLAYWRIGHT_IMPORT_ERROR = None
-except Exception as exc:  # pragma: no cover - environment dependent
-    sync_playwright = None
-    _PLAYWRIGHT_IMPORT_ERROR = exc
-
-# Playwright's sync API spins up its own subprocess; allow it inside Django's
-# test thread.
-os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "1")
+from website.tests.e2e_base import PlaywrightLiveServerTestCase
 
 
-@unittest.skipIf(sync_playwright is None,
-                 f"Playwright not installed ({_PLAYWRIGHT_IMPORT_ERROR})")
-class ProjectListingFilterE2ETests(StaticLiveServerTestCase):
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        try:
-            cls._pw = sync_playwright().start()
-            cls._browser = cls._pw.chromium.launch()
-        except Exception as exc:  # browser binary missing, etc.
-            super().tearDownClass()
-            raise unittest.SkipTest(f"Chromium unavailable for Playwright: {exc}")
-
-    @classmethod
-    def tearDownClass(cls):
-        try:
-            cls._browser.close()
-            cls._pw.stop()
-        finally:
-            super().tearDownClass()
+class ProjectListingFilterE2ETests(PlaywrightLiveServerTestCase):
 
     # ---- fixtures -----------------------------------------------------------
 
