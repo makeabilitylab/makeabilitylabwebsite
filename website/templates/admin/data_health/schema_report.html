@@ -48,7 +48,7 @@
       <tr><th scope="row">Environment</th><td>{{ meta.django_env }}</td></tr>
       <tr><th scope="row">Site version</th><td>{{ meta.website_version }} (<code>{{ meta.git_sha }}</code>)</td></tr>
       <tr><th scope="row">Django</th><td>{{ meta.django_version }}</td></tr>
-      <tr><th scope="row">PostgreSQL</th><td>{{ meta.postgres_version }}</td></tr>
+      <tr><th scope="row">PostgreSQL</th><td>{{ meta.postgres_version }} ({{ meta.postgres_server_version }})</td></tr>
       <tr><th scope="row">Generated</th><td>{{ meta.generated_at }}</td></tr>
     </tbody>
   </table>

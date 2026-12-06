@@ -7,10 +7,22 @@ the ``<!-- Makeability Lab website version ... -->`` comment in ``base.html``.
 
 ``version`` / ``description`` / ``environment`` come straight from
 ``settings.py``. ``git_sha`` and ``built_at`` are captured *once at container
-start* by ``docker-entrypoint.sh`` (which writes them into the build-info file at
-:data:`BUILD_INFO_PATH`) rather than per request -- that avoids running ``git``
-on every hit or needing git in the runtime image. Both fall back to
-``"unknown"`` when the file is missing (e.g. local dev without the entrypoint).
+start* by ``docker-entrypoint.sh``, never per request, and read in this order:
+
+1. The environment variables ``ML_GIT_SHA`` and ``ML_BUILT_AT``, which the
+   entrypoint exports before starting Gunicorn, so all workers see one value.
+   On the servers the deploy workflow passes ``ML_GIT_SHA=${{ github.sha }}``
+   (the full 40-character SHA); otherwise the entrypoint uses
+   ``git rev-parse --short HEAD``. This is the path that works on the servers,
+   where the container user cannot write ``/code`` (#1459).
+2. The build-info file at :data:`BUILD_INFO_PATH`, which the entrypoint also
+   tries to write (it succeeds in local dev).
+3. ``"unknown"``.
+
+``git_sha`` must look like a hex SHA (7–40 characters) or it is reported as
+``"unknown"``, since this endpoint is public. ``built_at`` is the **container
+start time**, not an image build time; the name is kept for compatibility.
+Compare deploys by ``git_sha`` (a prefix match works for short vs full SHAs).
 
 These two fields are what actually answer *"is prod stale?"*: a bumped tag that
 never deployed shows an old ``git_sha`` / ``built_at`` at a glance. No new info
@@ -61,6 +73,7 @@ log (the old ``/logs/`` URL is gone; see docs/DEPLOYMENT.md).
 import json
 import logging
 import os
+import re
 
 from django.conf import settings
 from django.http import JsonResponse
@@ -76,7 +89,50 @@ _logger = logging.getLogger(__name__)
 BUILD_INFO_PATH = os.path.join(settings.BASE_DIR, "build-info.json")
 
 
+# A git SHA as the entrypoint or GitHub Actions spells it: short or full hex.
+_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+
+# Longest built_at accepted from the environment (an ISO 8601 timestamp is 25).
+_MAX_BUILT_AT_LEN = 40
+
+
+def _clean_sha(value):
+    """Return ``value`` if it looks like a git SHA, else ``None``."""
+    value = (value or "").strip().lower()
+    return value if _SHA_RE.match(value) else None
+
+
+def _clean_built_at(value):
+    """Return ``value`` if it is a short printable timestamp string, else ``None``."""
+    value = (value or "").strip()
+    if value and len(value) <= _MAX_BUILT_AT_LEN and re.match(r"^[0-9T:+\-.Z ]+$", value):
+        return value
+    return None
+
+
 def _read_build_info():
+    """
+    Return ``{"git_sha": ..., "built_at": ...}``: from the ``ML_GIT_SHA`` /
+    ``ML_BUILT_AT`` environment variables when set and well-formed, else from
+    the build-info file, else ``"unknown"``. Never raises -- a broken or absent
+    source just yields the next one.
+
+    Example: with ``ML_GIT_SHA=02909b0`` and ``ML_BUILT_AT=2026-12-06T10:00:00-08:00``
+    in the environment, this returns those two values without touching the file;
+    with ``ML_GIT_SHA=not-a-sha`` it falls through to the file for ``git_sha``.
+    """
+    env_sha = _clean_sha(os.environ.get("ML_GIT_SHA"))
+    env_built_at = _clean_built_at(os.environ.get("ML_BUILT_AT"))
+    if env_sha and env_built_at:
+        return {"git_sha": env_sha, "built_at": env_built_at}
+    file_info = _read_build_info_file()
+    return {
+        "git_sha": env_sha or file_info["git_sha"],
+        "built_at": env_built_at or file_info["built_at"],
+    }
+
+
+def _read_build_info_file():
     """
     Return ``{"git_sha": ..., "built_at": ...}`` read from the build-info file,
     falling back to ``"unknown"`` for any missing/unreadable value. Never raises

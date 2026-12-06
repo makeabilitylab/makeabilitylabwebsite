@@ -166,8 +166,16 @@ class VersionResponseTests(SimpleTestCase):
                 data = json.loads(self.client.get("/version/").content)
             self.assertIs(data["ffmpeg"], available)
 
+    def _env_without_build_vars(self):
+        """Patch the environment so ML_GIT_SHA / ML_BUILT_AT are unset: the
+        entrypoint exports them, so a test run inside a container started by
+        it would otherwise never reach the file fallback."""
+        from unittest import mock
+        env = {k: v for k, v in os.environ.items() if k not in ("ML_GIT_SHA", "ML_BUILT_AT")}
+        return mock.patch.dict(os.environ, env, clear=True)
+
     def test_build_info_missing_falls_back_to_unknown(self):
-        with override_settings():
+        with self._env_without_build_vars():
             # Point at a path that doesn't exist.
             original = version_module.BUILD_INFO_PATH
             version_module.BUILD_INFO_PATH = "/nonexistent/build-info.json"
@@ -187,9 +195,56 @@ class VersionResponseTests(SimpleTestCase):
         original = version_module.BUILD_INFO_PATH
         version_module.BUILD_INFO_PATH = path
         try:
-            data = json.loads(self.client.get("/version/").content)
+            with self._env_without_build_vars():
+                data = json.loads(self.client.get("/version/").content)
         finally:
             version_module.BUILD_INFO_PATH = original
             os.remove(path)
         self.assertEqual(data["git_sha"], "abc1234")
         self.assertEqual(data["built_at"], "2026-06-21T18:30:00-07:00")
+
+    def _get_with_env(self, env):
+        """GET /version/ with the build vars set to ``env`` (others unset) and
+        no build-info file, returning the parsed JSON."""
+        from unittest import mock
+        original = version_module.BUILD_INFO_PATH
+        version_module.BUILD_INFO_PATH = "/nonexistent/build-info.json"
+        try:
+            with self._env_without_build_vars(), mock.patch.dict(os.environ, env):
+                return json.loads(self.client.get("/version/").content)
+        finally:
+            version_module.BUILD_INFO_PATH = original
+
+    def test_build_info_read_from_environment(self):
+        """On the servers the container cannot write build-info.json, so the
+        entrypoint exports ML_GIT_SHA / ML_BUILT_AT instead (#1459)."""
+        sha = "0123456789abcdef0123456789abcdef01234567"  # full SHA, as github.sha gives
+        data = self._get_with_env({"ML_GIT_SHA": sha, "ML_BUILT_AT": "2026-12-06T10:00:00-08:00"})
+        self.assertEqual(data["git_sha"], sha)
+        self.assertEqual(data["built_at"], "2026-12-06T10:00:00-08:00")
+
+    def test_environment_wins_over_file(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump({"git_sha": "abc1234", "built_at": "2026-06-21T18:30:00-07:00"}, f)
+        path = f.name
+        from unittest import mock
+        original = version_module.BUILD_INFO_PATH
+        version_module.BUILD_INFO_PATH = path
+        try:
+            with self._env_without_build_vars(), mock.patch.dict(os.environ, {"ML_GIT_SHA": "def5678"}):
+                data = json.loads(self.client.get("/version/").content)
+        finally:
+            version_module.BUILD_INFO_PATH = original
+            os.remove(path)
+        self.assertEqual(data["git_sha"], "def5678")
+        # Only the SHA came from the environment; built_at still comes from the file.
+        self.assertEqual(data["built_at"], "2026-06-21T18:30:00-07:00")
+
+    def test_malformed_environment_values_are_not_echoed(self):
+        """The endpoint is public: anything that is not a hex SHA or a plain
+        timestamp is reported as "unknown", never echoed back."""
+        for bad_sha in ("<script>", "unknown", "abc", "g" * 40, "a" * 41, "abc1234\nx"):
+            with self.subTest(sha=bad_sha):
+                data = self._get_with_env({"ML_GIT_SHA": bad_sha, "ML_BUILT_AT": "<b>x</b>"})
+                self.assertEqual(data["git_sha"], "unknown")
+                self.assertEqual(data["built_at"], "unknown")

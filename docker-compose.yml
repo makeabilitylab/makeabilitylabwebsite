@@ -60,6 +60,10 @@ services:
       # from the variable PROJECT_INACTIVITY_PAST_ENABLED by the deploy
       # workflows; empty (off) otherwise.
       - ML_PROJECT_INACTIVITY_PAST_ENABLED=${ML_PROJECT_INACTIVITY_PAST_ENABLED:-}
+      # The commit being deployed, reported as git_sha by /version.json (#1459).
+      # Set to github.sha by the deploy workflows; empty means the entrypoint
+      # falls back to `git rev-parse --short HEAD`.
+      - ML_GIT_SHA=${ML_GIT_SHA:-}
     build:
       context: .
       dockerfile: Dockerfile

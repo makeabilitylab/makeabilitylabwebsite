@@ -221,7 +221,7 @@ class SchemaReportPrivacyTests(DatabaseTestCase):
         self.assertEqual(
             set(META_KEYS),
             {"format_version", "generated_at", "django_env", "website_version",
-             "git_sha", "django_version", "postgres_version"},
+             "git_sha", "django_version", "postgres_version", "postgres_server_version"},
         )
 
     def test_no_credential_like_keys(self):

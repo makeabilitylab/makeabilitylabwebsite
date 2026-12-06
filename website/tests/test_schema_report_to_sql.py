@@ -1,0 +1,376 @@
+"""
+Tests for ``scripts/schema_report_to_sql.py`` and the ``dump_schema_report``
+command (#1317): the pieces that rebuild a server's schema from its Schema
+report so migrations can be rehearsed on a replica.
+
+The converter reads an untrusted download and its SQL is loaded into a real
+PostgreSQL server, so most tests here pin what it refuses. That the replica
+is *faithful* is proven end to end by ``scripts/rehearse_schema.py`` in CI
+(a step of the ``test`` job), which needs a second database and so is not a
+Django test; its comparison is pinned here by ``RoundTripComparisonTests``.
+"""
+
+import contextlib
+import copy
+import importlib.util
+import io
+import json
+import os
+import tempfile
+
+from django.core.management import call_command
+from django.test import SimpleTestCase
+
+from website.tests.base import DatabaseTestCase
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+FIXTURE_DIR = os.path.join(REPO, 'website', 'tests', 'fixtures', 'schema')
+
+
+def _load_converter():
+    spec = importlib.util.spec_from_file_location(
+        'schema_report_to_sql', os.path.join(REPO, 'scripts', 'schema_report_to_sql.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+converter = _load_converter()
+
+
+def _fixtures():
+    return sorted(
+        os.path.join(FIXTURE_DIR, name) for name in os.listdir(FIXTURE_DIR)
+        if name.endswith('.json')
+    )
+
+
+def _minimal_report():
+    """A one-table report in the shape build_schema_report() produces."""
+    return {
+        'meta': {'format_version': 1, 'postgres_server_version': '99.9 (Test build)'},
+        'database': {
+            'other': {'materialized_views': [], 'schemas': [], 'views': [],
+                      'sequences': ['website_thing_id_seq', 'website_ident_id_seq']},
+            'tables': [
+                {
+                    'name': 'website_thing',
+                    'columns': [
+                        {'name': 'id', 'type': 'integer', 'nullable': False, 'position': 1,
+                         'default': "nextval('website_thing_id_seq'::regclass)",
+                         'identity': None, 'generated': None, 'collation': None},
+                        {'name': 'count', 'type': 'integer', 'nullable': False, 'position': 2,
+                         'default': '0', 'identity': None, 'generated': None, 'collation': None},
+                        {'name': 'title', 'type': 'character varying(50)', 'nullable': True,
+                         'position': 3, 'default': None, 'identity': None, 'generated': None,
+                         'collation': None},
+                    ],
+                    'constraints': [
+                        {'name': 'website_thing_pkey', 'type': 'primary_key', 'columns': ['id'],
+                         'definition': 'PRIMARY KEY (id)', 'deferrable': False,
+                         'initially_deferred': False, 'references': None},
+                        {'name': 'website_thing_count_check', 'type': 'check',
+                         'columns': ['count'], 'definition': 'CHECK ((count >= 0))',
+                         'deferrable': False, 'initially_deferred': False, 'references': None},
+                    ],
+                    'indexes': [
+                        {'name': 'website_thing_title_like', 'columns': ['title'],
+                         'opclasses': ['varchar_pattern_ops'], 'unique': False,
+                         'method': 'btree', 'predicate': None, 'valid': True,
+                         'descending': [False], 'nulls_first': [False], 'constraint': None,
+                         'primary': False, 'definition': 'ignored'},
+                    ],
+                },
+                {
+                    'name': 'website_ident',
+                    'columns': [
+                        {'name': 'id', 'type': 'integer', 'nullable': False, 'position': 1,
+                         'default': None, 'identity': 'by default', 'generated': None,
+                         'collation': None},
+                    ],
+                    'constraints': [],
+                    'indexes': [],
+                },
+            ],
+        },
+        'migrations': {'recorded': [
+            {'app': 'website', 'name': '0001_initial', 'applied': '2018-05-31T18:16:11.579919+00:00'},
+        ]},
+    }
+
+
+class ConverterOutputTests(SimpleTestCase):
+
+    def test_minimal_report_converts(self):
+        sql = converter.report_to_sql(_minimal_report())
+        self.assertTrue(sql.startswith('BEGIN;'))
+        self.assertTrue(sql.rstrip().endswith('COMMIT;'))
+        # A serial column's sequence is integer, as serial makes it.
+        self.assertIn('CREATE SEQUENCE "website_thing_id_seq" AS integer;', sql)
+        self.assertIn('ALTER SEQUENCE "website_thing_id_seq" OWNED BY "website_thing"."id";', sql)
+        self.assertIn('CHECK (("count" >= 0))', sql)
+        self.assertIn('USING btree ("title" varchar_pattern_ops)', sql)
+        self.assertIn("VALUES ('website', '0001_initial', '2018-05-31T18:16:11.579919+00:00')", sql)
+
+    def test_identity_sequences_are_left_to_the_identity_column(self):
+        """Creating an identity column's sequence up front makes PostgreSQL
+        name the column's own one ..._seq1, and the replica stops matching."""
+        sql = converter.report_to_sql(_minimal_report())
+        self.assertNotIn('CREATE SEQUENCE "website_ident_id_seq"', sql)
+        self.assertIn('"id" integer GENERATED BY DEFAULT AS IDENTITY NOT NULL', sql)
+
+    def test_constraint_sql_ignores_the_definition_text(self):
+        report = _minimal_report()
+        pk = report['database']['tables'][0]['constraints'][0]
+        pk['definition'] = 'PRIMARY KEY (id); DROP TABLE x'
+        sql = converter.report_to_sql(report)
+        self.assertNotIn('DROP TABLE', sql)
+
+    def test_fixture_refuses_unknown_keys(self):
+        """A key a future report adds must not reach the public repo unseen."""
+        for path in (('database',), ('database', 'tables', 0), ('database', 'tables', 0, 'columns', 0)):
+            with self.subTest(path=path):
+                report = _minimal_report()
+                obj = report
+                for step in path:
+                    obj = obj[step]
+                obj['new_key'] = 'x'
+                with self.assertRaises(converter.ReportError):
+                    converter.report_to_fixture(report)
+
+    def test_fixture_strips_meta_models_diff_and_timestamps(self):
+        report = _minimal_report()
+        report['models'] = {'tables': []}
+        report['diff'] = []
+        fixture = converter.report_to_fixture(report)
+        self.assertEqual(set(fixture), {'format_version', 'database', 'migrations'})
+        self.assertEqual(fixture['format_version'], 1)
+        self.assertNotIn('Test build', json.dumps(fixture))
+        self.assertEqual(fixture['migrations']['recorded'][0]['applied'], None)
+        # A fixture converts too, with a fixed timestamp for the stripped rows.
+        self.assertIn(converter.STRIPPED_APPLIED, converter.report_to_sql(fixture))
+
+    def test_committed_fixtures_convert_and_carry_no_meta(self):
+        """Committed fixtures must be stripped: the repo is public, and meta
+        describes the server. Every object carries exactly the allowlisted keys."""
+        self.assertTrue(_fixtures(), 'no schema fixtures committed')
+        for path in _fixtures():
+            with self.subTest(fixture=os.path.basename(path)):
+                with open(path, encoding='utf-8') as f:
+                    fixture = json.load(f)
+                self.assertEqual(set(fixture), {'format_version', 'database', 'migrations'})
+                self.assertEqual(set(fixture['migrations']), {'recorded'})
+                for row in fixture['migrations']['recorded']:
+                    self.assertEqual(row, {'app': row['app'], 'name': row['name'], 'applied': None})
+                keys = converter.FIXTURE_KEYS
+                database = fixture['database']
+                self.assertEqual(set(database), set(keys['database']))
+                self.assertEqual(set(database['other']), set(keys['other']))
+                for table in database['tables']:
+                    self.assertEqual(set(table), set(keys['table']))
+                    for kind, items in (('column', table['columns']),
+                                        ('constraint', table['constraints']),
+                                        ('index', table['indexes'])):
+                        for item in items:
+                            self.assertEqual(set(item), set(keys[kind]), msg=table['name'])
+                            if kind == 'constraint' and item['references']:
+                                self.assertEqual(set(item['references']), set(keys['references']))
+                # Re-deriving the fixture from itself changes nothing.
+                self.assertEqual(converter.report_to_fixture(fixture), fixture)
+
+
+class ConverterRefusalTests(SimpleTestCase):
+    """Every string from the report that could reach SQL is allowlisted."""
+
+    def assertRefused(self, report, fragment):
+        with self.assertRaises(converter.ReportError) as ctx:
+            converter.report_to_sql(report)
+        self.assertIn(fragment, str(ctx.exception))
+
+    def _column(self, report, index=1):
+        return report['database']['tables'][0]['columns'][index]
+
+    def test_unknown_format_version(self):
+        report = _minimal_report()
+        report['meta']['format_version'] = 99
+        self.assertRefused(report, 'format_version')
+
+    def test_injected_type(self):
+        report = _minimal_report()
+        self._column(report)['type'] = "integer; COPY x TO PROGRAM 'id'"
+        self.assertRefused(report, 'column type')
+
+    def test_injected_default(self):
+        for default in ("0; DROP TABLE x", "'a'::text", "now()",
+                        "nextval('x'::regclass); DROP TABLE y"):
+            with self.subTest(default=default):
+                report = _minimal_report()
+                self._column(report)['default'] = default
+                self.assertRefused(report, 'default')
+
+    def test_trailing_newline_and_unicode_digits(self):
+        """``$`` matches before a trailing newline and ``\\d`` matches any
+        Unicode digit; the patterns must use fullmatch and ASCII."""
+        cases = (
+            ('name', 'id\n', 'identifier'),
+            ('type', 'integer\n', 'column type'),
+            ('default', '0\n', 'default'),
+            ('default', '\u0663', 'default'),   # ARABIC-INDIC DIGIT THREE
+            ('type', 'character varying(\u0665\u0660)', 'column type'),
+        )
+        for key, value, fragment in cases:
+            with self.subTest(key=key, value=value):
+                report = _minimal_report()
+                self._column(report)[key] = value
+                self.assertRefused(report, fragment)
+
+    def test_types_outside_the_allowlist(self):
+        for col_type in ('bytea', 'jsonb', 'integer[]', 'numeric(5,2)'):
+            with self.subTest(col_type=col_type):
+                report = _minimal_report()
+                self._column(report)['type'] = col_type
+                self.assertRefused(report, 'column type')
+
+    def test_malformed_structure_is_a_refusal_not_a_traceback(self):
+        report = _minimal_report()
+        report['database']['tables'][0] = ['not', 'a', 'table']
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
+            json.dump(report, f)
+        try:
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                code = converter.main(['sql', f.name])
+        finally:
+            os.remove(f.name)
+        self.assertEqual(code, 2)
+        self.assertIn('refused', stderr.getvalue())
+
+    def test_default_on_an_unlisted_sequence(self):
+        report = _minimal_report()
+        self._column(report, 0)['default'] = "nextval('other_seq'::regclass)"
+        self.assertRefused(report, 'unlisted sequence')
+
+    def test_bad_identifiers(self):
+        for name in ('Thing', 'a"b', 'a b', 'x' * 64, '', None):
+            with self.subTest(name=name):
+                report = _minimal_report()
+                report['database']['tables'][0]['name'] = name
+                self.assertRefused(report, 'identifier')
+
+    def test_check_other_than_non_negative(self):
+        report = _minimal_report()
+        report['database']['tables'][0]['constraints'][1]['definition'] = \
+            "CHECK ((count >= 0)) NOT VALID; DROP TABLE x"
+        self.assertRefused(report, 'CHECK')
+
+    def test_fk_to_a_table_not_in_the_report(self):
+        report = _minimal_report()
+        report['database']['tables'][0]['constraints'].append(
+            {'name': 'website_thing_fk', 'type': 'fk', 'columns': ['count'],
+             'references': {'table': 'elsewhere', 'columns': ['id']},
+             'definition': '', 'deferrable': True, 'initially_deferred': True})
+        self.assertRefused(report, 'not in the report')
+
+    def test_partial_or_non_btree_index(self):
+        for change in ({'predicate': '(id > 0)'}, {'method': 'hash'}, {'valid': False},
+                       {'opclasses': ['gin_trgm_ops']}, {'descending': [True]}):
+            with self.subTest(change=change):
+                report = _minimal_report()
+                report['database']['tables'][0]['indexes'][0].update(change)
+                self.assertRaises(converter.ReportError, converter.report_to_sql, report)
+
+    def test_views_are_refused(self):
+        report = _minimal_report()
+        report['database']['other']['views'] = ['website_view']
+        self.assertRefused(report, 'views')
+
+    def test_generated_column(self):
+        report = _minimal_report()
+        self._column(report)['generated'] = 'stored'
+        self.assertRefused(report, 'generated')
+
+    def test_bad_migration_row(self):
+        for row in ({'app': 'website', 'name': "0001'); DROP TABLE x; --", 'applied': None},
+                    {'app': 'website', 'name': '0001_initial', 'applied': "2018'); DROP"}):
+            with self.subTest(row=row):
+                report = _minimal_report()
+                report['migrations']['recorded'] = [row]
+                self.assertRefused(report, 'django_migrations')
+
+    def test_fixture_is_not_written_for_a_refused_report(self):
+        report = _minimal_report()
+        self._column(report)['type'] = 'integer; x'
+        with self.assertRaises(converter.ReportError):
+            converter.report_to_fixture(copy.deepcopy(report))
+
+    def test_cli_exits_2_on_refusal(self):
+        report = _minimal_report()
+        report['meta']['format_version'] = 99
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
+            json.dump(report, f)
+        try:
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                code = converter.main(['sql', f.name])
+        finally:
+            os.remove(f.name)
+        self.assertEqual(code, 2)
+        self.assertIn('refused', stderr.getvalue())
+
+
+class DumpSchemaReportCommandTests(DatabaseTestCase):
+
+    def test_writes_the_report_to_a_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'report.json')
+            call_command('dump_schema_report', '--output', path)
+            with open(path, encoding='utf-8') as f:
+                report = json.load(f)
+        self.assertEqual(set(report), {'meta', 'database', 'models', 'diff', 'migrations'})
+        # The report of a fresh test database converts, so a rehearsal can
+        # always start from this server's own report.
+        converter.report_to_sql(report)
+
+
+def _load_rehearsal():
+    spec = importlib.util.spec_from_file_location(
+        'rehearse_schema', os.path.join(REPO, 'scripts', 'rehearse_schema.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class RoundTripComparisonTests(SimpleTestCase):
+    """The check that decides whether a replica is faithful must be able to
+    fail: one changed column, constraint, index, sequence or migration name
+    each makes it report a problem."""
+
+    rehearsal = _load_rehearsal()
+
+    def test_identical_reports_match(self):
+        self.assertEqual(self.rehearsal.compare_round_trip(_minimal_report(), _minimal_report()), [])
+
+    def test_each_kind_of_difference_is_caught(self):
+        def column(r):
+            r['database']['tables'][0]['columns'][1]['nullable'] = True
+
+        def constraint(r):
+            r['database']['tables'][0]['constraints'][0]['definition'] = 'PRIMARY KEY (id) x'
+
+        def index(r):
+            r['database']['tables'][0]['indexes'][0]['name'] = 'renamed'
+
+        def sequence(r):
+            r['database']['other']['sequences'].append('extra_seq')
+
+        def migration(r):
+            r['migrations']['recorded'][0]['name'] = '0001_other'
+
+        def table(r):
+            r['database']['tables'].pop()
+
+        for change in (column, constraint, index, sequence, migration, table):
+            with self.subTest(change=change.__name__):
+                replica = _minimal_report()
+                change(replica)
+                self.assertTrue(self.rehearsal.compare_round_trip(_minimal_report(), replica))
