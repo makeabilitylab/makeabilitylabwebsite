@@ -66,7 +66,7 @@ djangorestframework==3.18.3
 # -----------------------------------------------------------------------------
 # Wand - ImageMagick binding for Python, used for PDF thumbnails
 # See: https://pypi.org/project/Wand/
-wand==0.6.13
+wand==0.7.3
 
 # pypdf - pure-Python PDF library, used to auto-count a publication's pages
 # (issue #1298) by reading the PDF's page tree directly (no rendering).
