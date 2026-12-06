@@ -3,7 +3,7 @@ from website.models import News
 import datetime
 import website.utils.ml_utils as ml_utils 
 from django.shortcuts import render
-from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
+from django.core.paginator import Paginator
 
 # For logging
 import time
@@ -12,8 +12,25 @@ import logging
 # This retrieves a Python logging instance (or creates it)
 _logger = logging.getLogger(__name__)
 
+# How many news cards one listing page shows.
+NEWS_ITEMS_PER_PAGE = 12
+
+
 def news_listing(request):
-    """The news listing page. This page lists all news items in reverse chronological order."""
+    """
+    The news listing page: all news items in reverse chronological order,
+    NEWS_ITEMS_PER_PAGE to a page.
+
+    The pager shows a window of pages rather than every page (#1486). The
+    context's ``page_range`` is Django's elided range around the current page,
+    e.g. on page 8 of 28: ``[1, '…', 6, 7, 8, 9, 10, '…', 28]``. It is built
+    here because a template cannot pass arguments to
+    ``get_elided_page_range``. At most 9 entries for any page count; 6 pages
+    or fewer are listed in full.
+
+    ``?page=`` falls back as ``Paginator.get_page`` does: a non-integer gives
+    page 1, an out-of-range number gives the last page.
+    """
 
     func_start_time = time.perf_counter()
     _logger.debug(f"Starting views/news_listing at {func_start_time:0.4f}")
@@ -23,19 +40,13 @@ def news_listing(request):
     # {% url 'website:member_by_name' news_item.author.url_name %} access.
     news_list = News.objects.select_related('author').all()
 
-    # start the paginator on the first page
-    page = request.GET.get('page', 1)
-
-    # change the int parameter below to control the amount of objects displayed on a page
-    paginator = Paginator(news_list, 12)
-    try:
-        news = paginator.page(page)
-    except PageNotAnInteger:
-        news = paginator.page(1)
-    except EmptyPage:
-        news = paginator.page(paginator.num_pages)
+    paginator = Paginator(news_list, NEWS_ITEMS_PER_PAGE)
+    news = paginator.get_page(request.GET.get('page', 1))
+    page_range = list(paginator.get_elided_page_range(
+        news.number, on_each_side=2, on_ends=1))
 
     context = {'news': news,
+               'page_range': page_range,
                'debug': settings.DEBUG,
                'navbar_white': True}
     
