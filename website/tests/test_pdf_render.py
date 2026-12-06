@@ -103,6 +103,9 @@ def assemble_pdf(objects):
 
 TOP_HALF_BLACK = b"0 0 0 rg 0 %d %d %d re f" % (PAGE_H // 2, PAGE_W, PAGE_H // 2)
 ALL_BLACK = b"0 0 0 rg 0 0 %d %d re f" % (PAGE_W, PAGE_H)
+# A black line far thinner than one pixel at 144 DPI. Ghostscript antialiases
+# it into a row of mostly transparent black pixels.
+HAIRLINE = b"0 0 0 RG 0.05 w 0 %d m %d %d l S" % (PAGE_H // 2, PAGE_W, PAGE_H // 2)
 
 
 class _FakePdfField:
@@ -148,11 +151,31 @@ class PdfThumbnailRenderTests(SimpleTestCase):
             w, h = gray.size
             top = ImageStat.Stat(gray.crop((0, 0, w, h // 2 - 4))).mean[0]
             bottom = ImageStat.Stat(gray.crop((0, h // 2 + 4, w, h))).mean[0]
-        # Page 1's top half is black and its bottom half white. A blank render,
-        # an unremoved alpha channel (black background) or page 2 (all black)
-        # would each break one of these.
+        # Page 1's top half is black and its bottom half white. A blank render
+        # or page 2 (all black) would break one of these. A missing alpha
+        # removal would not: the background stays white either way (see
+        # test_antialiased_edges_are_flattened_onto_white).
         self.assertLess(top, 30, f"top half should be black, mean gray {top:.1f}")
         self.assertGreater(bottom, 225, f"bottom half should be white, mean gray {bottom:.1f}")
+
+    def test_antialiased_edges_are_flattened_onto_white(self):
+        """Partly transparent pixels must be blended onto white.
+
+        Ghostscript renders the page with an alpha channel, and JPEG has none.
+        With ``img.alpha_channel = 'remove'`` a hairline's antialiased pixels
+        come out light gray; without it, ImageMagick drops the alpha and keeps
+        their full black color, so the hairline turns solid black (and on real
+        papers, antialiased text comes out darker). Measured on ImageMagick 6.9.11 and
+        Ghostscript 10.0: darkest pixel 187 with removal, 0 without.
+        """
+        pdf = self._write("Hairline.pdf", build_pdf([HAIRLINE]))
+        out = generate_thumbnail_for_pdf(pdf, MagicMock(), "talks/images")
+        self.assertIsNotNone(out, "ImageMagick/Ghostscript failed to render a valid PDF")
+        with Image.open(out) as img:
+            darkest, _ = img.convert("L").getextrema()
+        self.assertLess(darkest, 250, "hairline missing: the page rendered blank")
+        self.assertGreater(darkest, 100,
+                           f"hairline rendered at gray {darkest}: alpha was not removed onto white")
 
     def test_unique_name_when_thumbnail_exists(self):
         pdf = self._write("Dup.pdf", build_pdf([TOP_HALF_BLACK]))
