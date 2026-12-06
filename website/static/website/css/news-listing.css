@@ -228,7 +228,7 @@
 /* Override Bootstrap pagination styles to match design system */
 .news-pagination .pagination {
   display: flex;
-  flex-wrap: wrap; /* safety net: never force a horizontal scrollbar */
+  flex-wrap: wrap; /* wraps at large default fonts instead of scrolling sideways; pinned by test_windowed_pager_wraps_with_larger_text */
   justify-content: center;
   gap: var(--space-1);
   padding: 0;
