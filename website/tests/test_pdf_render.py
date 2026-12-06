@@ -20,6 +20,7 @@ Run (inside the container):
     python manage.py test website.tests.test_pdf_render --settings=makeabilitylab.settings_test
 """
 
+import io
 import os
 import shutil
 import tempfile
@@ -59,7 +60,33 @@ def build_pdf(page_streams):
         objects[page_id] = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
                             b"/Contents %d 0 R /Resources << >> >>" % (PAGE_W, PAGE_H, page_id + 1))
         objects[page_id + 1] = b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream"
+    return assemble_pdf(objects)
 
+
+def build_deep_page_tree_pdf(depth):
+    """Return a one-page PDF whose page sits under ``depth`` nested /Pages nodes.
+
+    pypdf opens it without complaint and only fails when it walks the page
+    tree, which it refuses to do past 100 levels (LimitReachedError).
+
+    Example:
+        >>> len(build_deep_page_tree_pdf(110)) > 10_000
+        True
+    """
+    objects = {1: b"<< /Type /Catalog /Pages 2 0 R >>"}
+    for i in range(depth):
+        num = 2 + i
+        parent = b" /Parent %d 0 R" % (num - 1) if i else b""
+        objects[num] = b"<< /Type /Pages /Kids [%d 0 R] /Count 1%s >>" % (num + 1, parent)
+    leaf = 2 + depth
+    objects[leaf] = (b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %d %d] >>"
+                     % (leaf - 1, PAGE_W, PAGE_H))
+    return assemble_pdf(objects)
+
+
+def assemble_pdf(objects):
+    """Serialize ``{object number: object body}`` into PDF bytes with a correct
+    xref table and a trailer whose /Root is object 1."""
     out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
     offsets = {}
     for num in sorted(objects):
@@ -151,11 +178,90 @@ class PdfThumbnailRenderTests(SimpleTestCase):
 
 
 class PdfPageCountTests(SimpleTestCase):
-    """get_pdf_page_count reads a real PDF's page tree with pypdf."""
+    """get_pdf_page_count reads a real PDF's page tree with pypdf.
+
+    The fixtures below are small, real PDFs that need more than a happy-path
+    parse: lenient xref recovery, a wrong ``/Count``, encryption. They pin the
+    behaviour a pypdf upgrade could silently change (#1500), which the blank
+    PDFs pypdf writes for itself never exercise.
+    """
+
+    def _count(self, pdf_bytes, filename="Paper.pdf"):
+        """Write ``pdf_bytes`` to a temp file and return get_pdf_page_count for it."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, filename)
+            with open(path, "wb") as f:
+                f.write(pdf_bytes)
+            return get_pdf_page_count(_FakePdfField(path))
 
     def test_counts_pages_of_real_pdf(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "Three.pdf")
-            with open(path, "wb") as f:
-                f.write(build_pdf([TOP_HALF_BLACK, ALL_BLACK, TOP_HALF_BLACK]))
-            self.assertEqual(get_pdf_page_count(_FakePdfField(path)), 3)
+        self.assertEqual(self._count(build_pdf([TOP_HALF_BLACK, ALL_BLACK, TOP_HALF_BLACK])), 3)
+
+    def test_wrong_startxref_is_recovered(self):
+        """A stale ``startxref`` offset (common after naive edits or appends)
+        still yields the count: pypdf must open the file in its default,
+        lenient mode, which rebuilds the xref. ``strict=True`` raises here."""
+        pdf = build_pdf([ALL_BLACK, ALL_BLACK])
+        head, sep, tail = pdf.rpartition(b"startxref\n")
+        offset, rest = tail.split(b"\n", 1)
+        broken = head + sep + str(int(offset) - 7).encode() + b"\n" + rest
+        self.assertEqual(self._count(broken), 2)
+
+    def test_counts_page_tree_not_declared_count(self):
+        """The count comes from walking the page tree, not the ``/Count``
+        the file declares, which can be wrong."""
+        pdf = build_pdf([ALL_BLACK, ALL_BLACK, ALL_BLACK])
+        wrong = pdf.replace(b"/Count 3", b"/Count 9")  # same length: xref stays valid
+        self.assertNotEqual(wrong, pdf)
+        self.assertEqual(self._count(wrong), 3)
+
+    def test_owner_password_aes256_pdf_is_counted(self):
+        """Many publisher PDFs are encrypted with only an owner password
+        (restricting printing or copying), which any reader may open. Reading
+        an AES one needs the optional ``cryptography`` package, pinned in
+        requirements.txt for exactly this; without it pypdf raises
+        DependencyError and the count would silently be lost."""
+        from pypdf import PdfWriter
+        from pypdf.errors import DependencyError
+
+        writer = PdfWriter()
+        for _ in range(4):
+            writer.add_blank_page(width=PAGE_W, height=PAGE_H)
+        try:
+            writer.encrypt(user_password="", owner_password="owner-only", algorithm="AES-256")
+        except DependencyError as e:
+            self.fail(f"cryptography is missing, so AES PDFs can't be read: {e}")
+        buf = io.BytesIO()
+        writer.write(buf)
+        self.assertEqual(self._count(buf.getvalue()), 4)
+
+    def test_unsupported_security_handler_returns_none(self):
+        """pypdf raises NotImplementedError (not a PdfReadError) for an
+        encryption handler other than Standard. The helper must return None,
+        not raise, so the save is never blocked."""
+        pdf = build_pdf([ALL_BLACK])
+        foo = pdf.replace(b"/Root 1 0 R >>",
+                          b"/Root 1 0 R /Encrypt << /Filter /FooSec /V 1 /R 2 >> >>")
+        self.assertNotEqual(foo, pdf)
+        with self.assertLogs("website.utils.fileutils", level="WARNING") as logs:
+            self.assertIsNone(self._count(foo))
+        # Pin the failure this fixture exists for, not just any failure.
+        self.assertIn("NotImplementedError", logs.output[0])
+
+    def test_failure_while_walking_page_tree_returns_none(self):
+        """Some damage only surfaces when pypdf walks the page tree, after
+        PdfReader() has opened the file: a tree nested past pypdf's 100-level
+        limit opens fine and then raises LimitReachedError from
+        ``len(reader.pages)``. That must also come back as None."""
+        from pypdf import PdfReader
+
+        pdf = build_deep_page_tree_pdf(110)
+        self.assertEqual(self._count(build_deep_page_tree_pdf(5)), 1)  # shallow twin is fine
+        PdfReader(io.BytesIO(pdf))  # opens without raising: the failure comes later
+        with self.assertLogs("website.utils.fileutils", level="WARNING") as logs:
+            self.assertIsNone(self._count(pdf))
+        self.assertIn("LimitReachedError", logs.output[0])
+
+    def test_uppercase_extension_is_counted(self):
+        """Uploads named ``PAPER.PDF`` are PDFs too."""
+        self.assertEqual(self._count(build_pdf([ALL_BLACK, ALL_BLACK]), filename="PAPER.PDF"), 2)

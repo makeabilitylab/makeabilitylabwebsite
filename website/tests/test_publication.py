@@ -287,6 +287,67 @@ class GetPdfPageCountTests(SimpleTestCase):
         empty.name = ""
         self.assertIsNone(fileutils.get_pdf_page_count(empty))
 
+    def test_returns_none_when_path_is_unreadable(self):
+        """An OSError from opening the file (here: the path is a directory)
+        returns None."""
+        from website.utils import fileutils
+        with tempfile.TemporaryDirectory() as d:
+            field = self._mock_field("paper.pdf", d)
+            self.assertIsNone(fileutils.get_pdf_page_count(field))
+
+    def test_returns_none_for_any_pypdf_failure(self):
+        """
+        pypdf does not confine itself to PdfReadError. pypdf 7.2.0 raises
+        LimitReachedError (a PyPdfError, not a PdfReadError) for a damaged PDF
+        over 75 MB (#1500), NotImplementedError for an unsupported security
+        handler, and DependencyError (a bare Exception subclass) for AES without
+        `cryptography`; 6.x let TypeError escape for some damaged files. Each
+        must come back as None, not propagate into Publication.save().
+        Mocked, so no 75 MB fixture is needed.
+        """
+        from unittest.mock import patch
+        from pypdf.errors import (
+            DependencyError, LimitReachedError, PdfReadError, PyPdfError,
+        )
+        from website.utils import fileutils
+
+        class UnforeseenError(Exception):
+            """Stands in for a type no pypdf release has raised yet."""
+
+        field = self._mock_field("paper.pdf", "/tmp/unused.pdf")
+        for exc in (
+            PdfReadError("corrupt"),
+            LimitReachedError("Maximum xref rebuild input length exceeded"),
+            PyPdfError("generic pypdf failure"),
+            NotImplementedError("only Standard PDF encryption handler is available"),
+            DependencyError("cryptography>=3.1 is required for AES algorithm"),
+            OSError("read failed"),
+            ValueError("bad value"),
+            TypeError("unexpected type in a damaged file"),
+            KeyError("/Pages"),
+            RecursionError("maximum recursion depth exceeded"),
+            UnforeseenError("a failure nobody listed"),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+                with patch.object(fileutils, "PdfReader", side_effect=exc), \
+                        self.assertLogs(fileutils._logger, level="WARNING") as logs:
+                    self.assertIsNone(fileutils.get_pdf_page_count(field))
+                # The warning names the file, the exception type and its message.
+                self.assertIn("paper.pdf", logs.output[0])
+                self.assertIn(type(exc).__name__, logs.output[0])
+                self.assertIn(str(exc), logs.output[0])
+
+    def test_does_not_swallow_keyboard_interrupt(self):
+        """The catch is Exception, not BaseException: Ctrl-C during a long
+        backfill, or a worker being shut down, must still get through."""
+        from unittest.mock import patch
+        from website.utils import fileutils
+
+        field = self._mock_field("paper.pdf", "/tmp/unused.pdf")
+        with patch.object(fileutils, "PdfReader", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                fileutils.get_pdf_page_count(field)
+
 
 # --- num_pages auto-population on save (#1298) ----------------------------
 
@@ -320,6 +381,24 @@ class NumPagesAutoFillTests(DatabaseTestCase):
         )
         pub.refresh_from_db()
         self.assertEqual(pub.num_pages, 99)
+
+    def test_unreadable_pdf_never_blocks_save(self):
+        """
+        Regression for #1500: pypdf 7.2.0 raises LimitReachedError, which is not
+        a PdfReadError, for a damaged PDF over 75 MB. The publication must still
+        save, with num_pages left empty for an editor to fill in.
+        """
+        from unittest.mock import patch
+        from pypdf.errors import LimitReachedError
+        from website.utils import fileutils
+
+        with patch.object(fileutils, "PdfReader",
+                          side_effect=LimitReachedError("xref rebuild limit")):
+            pub = self.make_publication(
+                title="Huge Damaged", pdf_file=self._pdf_upload("huge.pdf", 2)
+            )
+        pub.refresh_from_db()
+        self.assertIsNone(pub.num_pages)
 
 
 # --- backfill_num_pages management command (#1298) ------------------------
@@ -356,6 +435,42 @@ class BackfillNumPagesCommandTests(DatabaseTestCase):
         call_command("backfill_num_pages")
         pub.refresh_from_db()
         self.assertEqual(pub.num_pages, 8)
+
+    def test_unreadable_pdf_does_not_stop_the_backfill(self):
+        """
+        One PDF pypdf can't read (#1500: LimitReachedError) is skipped and the
+        command carries on to the next row. The queryset has no ordering, so
+        the reader fails on whichever PDF the command visits first; a loop that
+        stopped there (quietly or not) would leave both rows empty.
+        """
+        from unittest.mock import patch
+        from django.core.management import call_command
+        from pypdf.errors import LimitReachedError
+        from website.models import Publication
+        from website.utils import fileutils
+
+        first = self._make_legacy_pub("First", 3)
+        second = self._make_legacy_pub("Second", 6)
+        real_reader = fileutils.PdfReader
+        calls = []
+
+        def reader(path, *args, **kwargs):
+            calls.append(path)
+            if len(calls) == 1:
+                raise LimitReachedError("xref rebuild limit")
+            return real_reader(path, *args, **kwargs)
+
+        with patch.object(fileutils, "PdfReader", side_effect=reader):
+            call_command("backfill_num_pages", stdout=io.StringIO())
+        self.assertEqual(len(calls), 2)
+        counts = dict(
+            Publication.objects.filter(pk__in=[first.pk, second.pk])
+            .values_list("pk", "num_pages")
+        )
+        failed_pk = first.pk if calls[0] == first.pdf_file.path else second.pk
+        expected = {first.pk: 3, second.pk: 6}
+        expected[failed_pk] = None
+        self.assertEqual(counts, expected)
 
     def test_dry_run_makes_no_changes(self):
         from django.core.management import call_command
