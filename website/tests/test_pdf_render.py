@@ -172,10 +172,12 @@ class PdfThumbnailRenderTests(SimpleTestCase):
         out = generate_thumbnail_for_pdf(pdf, MagicMock(), "talks/images")
         self.assertIsNotNone(out, "ImageMagick/Ghostscript failed to render a valid PDF")
         with Image.open(out) as img:
-            darkest, _ = img.convert("L").getextrema()
+            darkest, lightest = img.convert("L").getextrema()
         self.assertLess(darkest, 250, "hairline missing: the page rendered blank")
         self.assertGreater(darkest, 100,
                            f"hairline rendered at gray {darkest}: alpha was not removed onto white")
+        self.assertGreater(lightest, 250,
+                           f"page background is gray {lightest}: alpha was not flattened onto white")
 
     def test_unique_name_when_thumbnail_exists(self):
         pdf = self._write("Dup.pdf", build_pdf([TOP_HALF_BLACK]))
