@@ -177,7 +177,7 @@ django-js-asset==5.0.0      # django-prose-editor 0.28+ requires >=5 (and 0.26 b
 nh3==0.3.8                  # django-prose-editor[sanitize]; the News HTML sanitizer, so never let it float
 portalocker==4.4.2          # concurrent-log-handler
 packaging==26.4             # gunicorn
-cryptography==51.0.0        # pypdf uses it to open AES-encrypted PDFs (optional dep, so nothing pulls it in for us: keep the pin)
+cryptography==51.0.1        # pypdf uses it to open AES-encrypted PDFs (optional dep, so nothing pulls it in for us: keep the pin)
 cffi==2.1.1                 # cryptography
 pycparser==3.12             # cffi
 #
