@@ -300,10 +300,24 @@ class BannerAdmin(ImageCroppingMixin, admin.ModelAdmin):
     # proportional so editors can recognize a banner at a glance.
     _THUMB_SIZE = (160, 50)
 
+    @staticmethod
+    def _thumbnail_alt(obj):
+        """Text alternative for the changelist thumbnail.
+
+        The thumbnail is the content of the row's edit link (and the row
+        header), so it needs a name: the banner's alt text, else its project's
+        name, else "Banner <id>".
+        """
+        for text in (obj.alt_text, obj.project.name if obj.project else None):
+            if text and text.strip():
+                return text.strip()
+        return f"Banner {obj.pk}"
+
     def thumbnail(self, obj):
         """Small, cheap preview for the changelist. Uses easy_thumbnails so we
         don't ship 200 full-size banner images to the admin list page, and
-        respects the editor-defined crop box."""
+        respects the editor-defined crop box. It links to the edit page, so an
+        image gets a non-empty ``alt`` (see ``_thumbnail_alt``)."""
         if obj.image:
             try:
                 thumb = get_thumbnailer(obj.image).get_thumbnail({
@@ -313,12 +327,14 @@ class BannerAdmin(ImageCroppingMixin, admin.ModelAdmin):
                     'detail': True,
                 })
                 return format_html(
-                    '<img src="{}" width="160" height="50" alt="" '
-                    'style="object-fit:cover;border-radius:3px;" />', thumb.url)
+                    '<img src="{}" width="160" height="50" alt="{}" '
+                    'style="object-fit:cover;border-radius:3px;" />',
+                    thumb.url, self._thumbnail_alt(obj))
             except Exception:
                 return format_html('<span style="color:#c00;">image error</span>')
         if obj.video:
-            return format_html('<span title="Background video">🎥 video</span>')
+            return format_html('<span title="Background video">'
+                               '<span aria-hidden="true">🎥</span> video</span>')
         return format_html('<span style="color:#999;">—</span>')
     thumbnail.short_description = 'Preview'
 
