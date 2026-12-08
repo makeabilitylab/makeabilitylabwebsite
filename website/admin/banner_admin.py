@@ -278,7 +278,9 @@ class BannerAdmin(ImageCroppingMixin, admin.ModelAdmin):
     # it leads with a visual thumbnail and exposes inline toggles (#1082).
     list_display = ('thumbnail', 'title', 'project', 'landing_page', 'favorite',
                     'date_added', 'video_status_column', 'get_media_url')
-    list_display_links = ('title',)
+    # Most banners have no title, so the thumbnail must link too, or untitled
+    # rows have nothing to click.
+    list_display_links = ('thumbnail', 'title')
     list_editable = ('landing_page', 'favorite')
 
     # Right-sidebar filters + date drill-down + search (the asks in #1082).
