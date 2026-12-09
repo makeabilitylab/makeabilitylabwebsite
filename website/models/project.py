@@ -422,16 +422,21 @@ class Project(models.Model):
                 return None
             
     def get_related_projects_by_pub(self):
-        """Returns a QuerySet of all projects that share publications with this project."""
-        return Project.objects.filter(publication__in=self.publication_set.all()).exclude(id=self.id)
-    
+        """Returns a QuerySet of the publicly visible projects that share publications with this project."""
+        return (Project.objects.filter(is_visible=True, publication__in=self.publication_set.all())
+                .exclude(id=self.id).distinct())
+
     def get_related_projects_by_grant(self):
-        """Returns a QuerySet of all projects that share grants with this project."""
-        return Project.objects.filter(grant__in=self.grant_set.all()).exclude(id=self.id)
+        """Returns a QuerySet of the publicly visible projects that share grants with this project."""
+        return (Project.objects.filter(is_visible=True, grant__in=self.grant_set.all())
+                .exclude(id=self.id).distinct())
 
     def get_related_projects_by_umbrella(self, match_all_umbrellas=False):
         """
-        Gets all projects that share project umbrellas with this project.
+        Gets the publicly visible projects that share project umbrellas with this project.
+
+        Related projects are rendered on public pages, so private and NULL
+        (``is_visible`` not True) projects are always left out, for staff too.
         
         If match_all_umbrellas is True, it returns projects that share exactly the same project umbrellas.
         If match_all_umbrellas is False, it returns projects that share at least one project umbrella.
@@ -447,6 +452,7 @@ class Project(models.Model):
             # we first annotate each project with the count of matching project umbrellas.
             # Then we filter the projects where the count of matching project umbrellas is equal to the count of project umbrellas in the current project.
             return (Project.objects.with_activity()  # dates on cards without a query each (#1473)
+                    .filter(is_visible=True)
                     .annotate(matching_count=models.Count('project_umbrellas', filter=models.Q(project_umbrellas__in=self.project_umbrellas.all())))
                     .filter(matching_count=self.project_umbrellas.count())
                     .exclude(id=self.id)  # Exclude the current project from the results
@@ -456,7 +462,7 @@ class Project(models.Model):
             # If we want to match at least one project umbrella,
             # we simply filter the projects that have any of the same project umbrellas as the current project.
             return (Project.objects.with_activity()
-                    .filter(project_umbrellas__in=self.project_umbrellas.all())
+                    .filter(is_visible=True, project_umbrellas__in=self.project_umbrellas.all())
                     .exclude(id=self.id)  # Exclude the current project from the results
                     .order_by('-start_date')  # Order the results by start_date in descending order
                     .distinct())  # Ensure each project is returned only once

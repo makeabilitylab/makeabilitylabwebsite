@@ -17,6 +17,7 @@ Existing model helpers are reused rather than re-deriving formatting:
 helpers, ``Project.get_display_short_name``, ``Grant.start_date`` / ``grant_url``.
 """
 
+from django.db.models.manager import BaseManager
 from django.urls import NoReverseMatch, reverse
 from rest_framework import serializers
 
@@ -165,8 +166,32 @@ class PersonSerializer(PersonSummarySerializer):
         return obj.get_current_department
 
 
+class VisibleProjectsListSerializer(serializers.ListSerializer):
+    """Serializes a list of projects, leaving out any that are not public.
+
+    Set as ``ProjectSummarySerializer.Meta.list_serializer_class``, so every
+    ``ProjectSummarySerializer(many=True)`` -- the ``projects`` nested in
+    publications and grants -- covers publicly visible projects only, the same
+    rule as ``/projects/``. A publication or grant whose projects are all
+    non-public is still listed, with ``"projects": []``.
+
+    Filters in Python over ``.all()`` so it reuses the viewsets'
+    ``prefetch_related("projects")`` and adds no queries per row.
+    ``Project.can_show_online()`` treats a legacy ``None`` as not public.
+    """
+
+    def to_representation(self, data):
+        projects = data.all() if isinstance(data, BaseManager) else data
+        return super().to_representation(
+            [p for p in projects if p.can_show_online()])
+
+
 class ProjectSummarySerializer(serializers.ModelSerializer):
-    """Compact project representation, used when nested in publications/grants."""
+    """Compact project representation, used when nested in publications/grants.
+
+    Lists of it (``many=True``) drop non-public projects; see
+    :class:`VisibleProjectsListSerializer`.
+    """
 
     name = serializers.CharField(read_only=True)
     display_short_name = serializers.SerializerMethodField()
@@ -175,6 +200,7 @@ class ProjectSummarySerializer(serializers.ModelSerializer):
     class Meta:
         model = Project
         fields = ["id", "short_name", "name", "display_short_name", "url"]
+        list_serializer_class = VisibleProjectsListSerializer
 
     def get_display_short_name(self, obj):
         return obj.get_display_short_name()

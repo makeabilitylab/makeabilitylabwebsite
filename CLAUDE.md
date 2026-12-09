@@ -104,6 +104,8 @@ Custom admin organization lives in `website/admin/admin_site.py` (`MakeabilityLa
 - `website/urls.py` exposes both `/projects/<name>/` and `/project/<name>/` (singular) for the same view — both must keep working; project URLs are linked from external sources.
 - `/media/publications/<filename>` is served by the custom `serve_pdf` view (not Django's static serve), which does **fuzzy filename matching** so stale external links to renamed PDFs still resolve. Don't replace it with a plain static route.
 - In `DEBUG=True`, `/media/...` is also served by Django's `serve()`. In production, the web server handles `/media/` directly.
+- `/view-project-people/` (the internal acknowledgment-slide tool linked from the admin header) is **staff-only** (`staff_member_required` + `never_cache` on the view).
+- `test_project_visibility_sweep.py` requests every public URL as an anonymous and a logged-in non-staff visitor and fails if any response names a project that is not `is_visible=True`; it also fails for a new route, named or not, that is neither swept nor exempted with a reason. When adding a public route, add a URL (and its expected status) there.
 
 ### Public REST API (`website/api/`, #1268)
 
@@ -117,8 +119,10 @@ throttle (data is already public); paginated (`?page_size=`, max 100); every
 payload uses absolute URLs. Cross-origin requests are allowed on `/api/` only
 via the in-repo `ApiCorsMiddleware` (no `django-cors-headers` dependency).
 `Person.email` is intentionally not serialized. Projects are gated to
-`is_visible=True`; the people list is scoped to actual members (those with a
-Position). Image fields follow one rule (#1432): `thumbnail` is a cropped, sized
+`is_visible=True`, and so are the `projects` nested in publications and grants
+(`VisibleProjectsListSerializer`, the summary serializer's
+`list_serializer_class`) and the `?project=` filter; the people list is scoped
+to actual members (those with a Position). Image fields follow one rule (#1432): `thumbnail` is a cropped, sized
 derivative built by `website.utils.thumbnail_utils.get_cropped_thumbnail` (sizes
 in `serializers.py`; keep each size's aspect ratio equal to the model's
 `ImageRatioField`), `image_original` is the raw upload; `warm_api_thumbnails`
