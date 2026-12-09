@@ -113,7 +113,7 @@ django-sortedm2m==4.1.0
 # server-side HTML sanitization derived from the enabled editor extensions
 # (ProseEditorField(..., sanitize=True) on website/models/news.py).
 # See: https://pypi.org/project/django-prose-editor/
-django-prose-editor[sanitize]==0.30.0
+django-prose-editor[sanitize]==0.31.0
 
 
 # django-axes - throttles failed /admin logins: after AXES_FAILURE_LIMIT wrong
