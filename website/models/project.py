@@ -360,7 +360,10 @@ class Project(models.Model):
                 else:
                     end_date = self.end_date
 
-                _logger.info(f"Automatically closing ProjectRole: {project_role} for Person: {person} with end_date: {end_date}")
+                # Ids only: ProjectRole.__str__ names the project and the person.
+                _logger.info(f"Automatically closing ProjectRole: {project_role.pk} "
+                             f"(Project: {self.pk}) for Person: {person.pk} "
+                             f"with end_date: {end_date}")
                 
                 # Update end_date of the ProjectRole
                 project_role.end_date = end_date

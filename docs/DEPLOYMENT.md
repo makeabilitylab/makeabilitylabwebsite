@@ -186,6 +186,20 @@ grep -cE '^(SECRET_KEY|ALLOWED_HOSTS) *[=:]' /cse/web/research/makelab/secret/co
 grep -cE '^(SECRET_KEY|ALLOWED_HOSTS) *[=:]' /cse/web/research/makelab/secret/config-test.ini  # expect 2
 ```
 
+**`DEBUG` is always off on the servers.** When `DJANGO_ENV` is `PROD` or `TEST`,
+`resolve_debug()` in `settings.py` returns False and ignores any `DEBUG` option in
+`config.ini`, so the test site behaves like production: branded 404 and 500
+pages, no browsable API, no debug toolbar, and the file log at INFO. Tracebacks
+of server errors are in `debug.log` (read it over SSH, below).
+
+**Google Analytics loads on production only**, gated on `DJANGO_ENV=PROD` (the
+`google_analytics` context processor), not on `DEBUG`, so test-site, local and CI
+traffic is never counted. `docker-compose.yml` defaults `DJANGO_ENV` to `TEST`,
+so a production container started without the variable would silently drop the
+tag, and Search Console ownership rests on it (see below). After a production
+deploy, check that `/version.json` reports `"environment": "PROD"` and that a
+page's source contains `googletagmanager`.
+
 ### Environment Variables
 
 Production-specific settings are configured in `settings.py` using values from `config.ini`. Local development uses different defaults specified in `docker-compose-local-dev.yml`.
@@ -266,7 +280,7 @@ which we can't SSH into.
 
 | Log | Description | Where to find it |
 |-----|-------------|------------------|
-| `debug.log` | Django application logs | **On the shared filesystem** — read via SSH (see below). Rotated `debug.log.1` … `.6` sit alongside it. |
+| `debug.log` | Django application logs | **On the shared filesystem** — read via SSH (see below). A single file: no rotated copies are kept (see "Log size and rollover" below). |
 | `buildlog.txt` | Deployment build output | **Not on the shared filesystem** (so *not* under `www/`). It lives on the Docker host and is emailed to maintainers on every push — **that email is the only copy you can get.** |
 | `httpd-access.log` | HTTP request logs | On the Docker host — **not reachable**; ask UW CSE IT if you need it. |
 | `httpd-error.log` | HTTP error logs | On the Docker host — **not reachable**; ask UW CSE IT if you need it. |
@@ -285,8 +299,29 @@ out to the shared CSE filesystem — it's what makes `debug.log` readable over S
 `/cse/web/research/makelab/www/debug.log` (prod) and `www-test/debug.log` (test).
 
 Note that `MEDIA_ROOT` is a **web-served** tree, so keep the log conservative:
-we log at INFO rather than DEBUG whenever `DEBUG` is off, and nothing personal or
-sensitive should ever be written to it.
+we log at INFO rather than DEBUG whenever `DEBUG` is off (always, on both
+servers), and nothing personal or sensitive should ever be written to it. Log
+database ids rather than names.
+
+#### Log size and rollover
+
+The log is **one file with no rotated copies** (`backupCount=0` in
+`_file_log_handler`). It lives in the web-served media tree, so it is kept to
+one file under one fixed name. When `debug.log` reaches 30 MiB the concurrent
+handler truncates it in place and starts again. That means each rollover drops
+the whole history at once (retained history now cycles between 0 and 30 MiB,
+where six 5 MiB copies used to keep it between 30 and 35 MiB): if you need
+older records, copy the file off over SSH before it fills. (Under the degraded
+stdlib fallback, `log_rotation: "RotatingFileHandler"` on `/version.json`, the
+file never rolls over and keeps growing.)
+
+Earlier configurations kept six copies, `debug.log.1` to `debug.log.6`. The
+`tidy_rotated_logs` management command, run first in `docker-entrypoint.sh` on
+every container start, **deletes** any `debug.log.<n>` it finds next to
+`debug.log`. It touches nothing else, reports only counts, and never stops the
+container from starting; a file it cannot remove is reported as a WARNING in
+`debug.log`. To keep the old copies, copy them off the shared filesystem over
+SSH before deploying.
 
 - **`ML_LOG_DIR`** is an optional environment override for hosts that don't use
   `/code`. It is **not set** on prod, test, or local dev, and shouldn't need to
@@ -327,10 +362,8 @@ ls -l /cse/web/research/makelab/www-test/debug.log     # www/ for prod
 tail -5 /cse/web/research/makelab/www-test/debug.log   # timestamps after the deploy
 ```
 
-The log rotates at 5 MB, so check `debug.log.1` too when hunting a container-start
-sequence. Rotation is currently unreliable under multiple Gunicorn workers — see
-issue #1439 — so a rotated file may be much smaller than 5 MB and may be missing
-records.
+There is only the one file. If it reached 30 MiB around the deploy, it was
+truncated and the start of the container-start sequence may be gone.
 
 ### Reading `debug.log` over SSH
 
@@ -354,7 +387,7 @@ on the hosts that run the stack.
    cd /cse/web/research/makelab/www
    ```
 
-3. View recent log entries (a rotated `debug.log.1` may also be present):
+3. View recent log entries:
 
    ```bash
    # Last 100 lines

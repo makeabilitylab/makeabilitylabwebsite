@@ -33,6 +33,7 @@ from unittest import mock
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, override_settings
+from django.utils.module_loading import import_string
 
 from makeabilitylab.settings import (
     _ensure_log_dir_writable,
@@ -112,8 +113,8 @@ class FileLogHandlerTests(SimpleTestCase):
         # The kwarg is a concurrent-log-handler extension; passing it to the
         # stdlib handler would be a TypeError at dictConfig time.
         self.assertNotIn("lock_file_directory", handler)
-        self.assertEqual(handler["maxBytes"], 1024 * 1024 * 5)
-        self.assertEqual(handler["backupCount"], 6)
+        self.assertEqual(handler["maxBytes"], 0)
+        self.assertEqual(handler["backupCount"], 0)
 
     def test_unusable_lock_dir_degrades_to_stdlib_rotating_handler(self):
         """No usable lock dir → degrade rather than fail silently at emit().
@@ -211,6 +212,64 @@ class FileLogHandlerTests(SimpleTestCase):
         self.assertEqual(handler, {"class": "logging.NullHandler"})
         # No filename key at all -- nothing for logging.config to try to open.
         self.assertNotIn("filename", handler)
+
+
+class SingleLogFileTests(SimpleTestCase):
+    """The log is one file, with no rotated copies beside it.
+
+    ``LOG_DIR`` is inside the web-served media tree (see ``LogFileLocationTests``),
+    so the log is kept to one file under one fixed name: with ``backupCount=0``
+    a rollover truncates ``debug.log`` in place. ``tidy_rotated_logs`` removes
+    numbered copies an earlier configuration left behind
+    (``test_tidy_rotated_logs.py``).
+    """
+
+    def test_file_handler_keeps_no_rotated_copies(self):
+        # The concurrent handler truncates at 30 MiB; the stdlib fallback never
+        # rolls over (maxBytes=0), since with no backups it would only reopen
+        # the file on every record past the limit.
+        for has_package, max_bytes in ((True, 1024 * 1024 * 30), (False, 0)):
+            with self.subTest(concurrent_log_handler=has_package), mock.patch(
+                "makeabilitylab.settings._HAS_CONCURRENT_LOG_HANDLER", has_package
+            ):
+                handler = _file_log_handler("/tmp/probe/debug.log", "INFO", True)
+                self.assertEqual(handler["backupCount"], 0)
+                self.assertEqual(handler["maxBytes"], max_bytes)
+
+    def test_rollover_leaves_only_the_live_file(self):
+        """Build the real configured handler, write past ``maxBytes``, list the dir.
+
+        The class and kwargs come from ``_file_log_handler``; only ``maxBytes``
+        is shrunk so the test writes a few KB instead of 30 MiB. The handler is
+        constructed directly rather than through ``dictConfig``, which would
+        tear down every handler Django set up for the rest of the run.
+        """
+        tmp = tempfile.mkdtemp()
+        log_file = os.path.join(tmp, "debug.log")
+        handler = None
+        try:
+            cfg = _file_log_handler(log_file, "INFO", True)
+            self.assertEqual(
+                cfg["class"], "concurrent_log_handler.ConcurrentRotatingFileHandler"
+            )
+            handler_class = import_string(cfg.pop("class"))
+            for key in ("level", "formatter"):
+                cfg.pop(key)
+            cfg["maxBytes"] = 1024
+            handler = handler_class(**cfg)
+            record_text = "x" * 100
+            for _ in range(60):  # about 6 KB, several rollovers' worth
+                handler.emit(logging.LogRecord(
+                    "probe", logging.INFO, __file__, 0, record_text, None, None
+                ))
+            handler.close()
+            self.assertEqual(sorted(os.listdir(tmp)), ["debug.log"])
+            # The live file was truncated at rollover rather than growing on.
+            self.assertLessEqual(os.path.getsize(log_file), 1024 + len(record_text) + 1)
+        finally:
+            if handler is not None:
+                handler.close()
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 class LogFileLocationTests(SimpleTestCase):

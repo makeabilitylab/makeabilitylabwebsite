@@ -49,8 +49,8 @@ at fault. Nothing new is disclosed -- the path is derivable from the public repo
 ``log_rotation`` names the live rotation handler class (#1439). Gunicorn runs 3
 workers over one debug.log, so it must be ``ConcurrentRotatingFileHandler``;
 anything else means the multiprocess-safe handler degraded (package missing from
-the image, or no usable lock directory) and workers can clobber each other's
-rotated files again.
+the image, or no usable lock directory), and the log then never rolls over and
+grows without bound (see ``_file_log_handler`` in settings.py).
 
 Note that ``log_to_file: true`` only means the log *directory* was writable at
 startup. To confirm records are really landing, tail the file over SSH at
@@ -123,7 +123,7 @@ def version(request):
         "log_file": settings.LOG_FILE,
         # Which rotation handler is live (#1439). Anything other than
         # "ConcurrentRotatingFileHandler" means the multiprocess-safe handler
-        # degraded and Gunicorn's workers can race on rollover again.
+        # degraded, and the log then never rolls over and grows without bound.
         "log_rotation": settings.LOG_ROTATION,
         # Database backup health (#1443). The nightly dump lands in a Docker
         # volume on a host with no shell, so this is the only way to check it
