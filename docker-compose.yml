@@ -1,3 +1,6 @@
+x-podman:
+  in_pod: false
+
 services:
   db:
     image: "${POSTGRES_IMAGE:-docker.io/library/postgres:16}" # Can be set in rebuildanddeploy.sh, or defaults to: https://hub.docker.com/_/postgres
@@ -64,6 +67,11 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: always
+    x-podman.uidmaps:
+      # Map container 48 -> host 48 (@47 looks up the exact host UID)
+      - "+48:@48:1"
+    x-podman.gidmaps:
+      - "+48:48:1"
     ports:
       - '127.0.0.1:8571:8000'
     volumes:
