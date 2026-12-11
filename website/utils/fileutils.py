@@ -6,7 +6,8 @@ import random
 import logging
 from django.utils.text import get_valid_filename
 import time # for generating unique filenames
-from wand.image import Image, Color # for creating thumbnails
+from wand.image import Image  # for creating thumbnails
+from wand.color import Color  # wand.image re-exports it, but not in its __all__
 from wand.exceptions import WandException# for creating thumbnails
 from pypdf import PdfReader # for counting PDF pages
 
