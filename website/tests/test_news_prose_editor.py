@@ -246,8 +246,12 @@ class NewsImageUploadViewTests(DatabaseTestCase):
 
         upload = SimpleUploadedFile("negative.gif", _GIF_1PX, content_type="image/gif")
         resp = self.client.post(self.url, {"CKEditorFuncNum": "-1", "upload": upload})
-        self.assertEqual(resp.context["func_num"], "-1")
         self.assertIn("/uploads/", resp.context["uploaded_url"])
+        # The script the popup runs, not just the context. |escapejs writes "-"
+        # as \u002D, which JavaScript reads back as "-1".
+        body = resp.content.decode()
+        self.assertIn('var n = "\\u002D1";', body)
+        self.assertIn("callFunction(n, url", body)
 
     def test_malformed_negative_func_num_is_dropped(self):
         self.client.force_login(self.staff)

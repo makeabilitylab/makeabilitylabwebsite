@@ -81,6 +81,14 @@ python manage.py collectstatic --noinput
 
 #python manage.py datetodatetime
 
+echo "****************** STEP 1.1/5: docker-entrypoint.sh ************************"
+echo "1.1 Running 'python manage.py wait_for_db' to wait until Postgres accepts connections"
+echo "******************************************"
+# Deploys recreate every container at once, so Postgres may still be starting.
+# Without this wait the schema steps below could fail on a refused connection
+# and be skipped, because this script carries on when a step fails.
+python manage.py wait_for_db || echo "wait_for_db gave up; continuing startup without a confirmed database"
+
 # Apply database migrations
 # TODO: explore doing migration in compose yml file: https://stackoverflow.com/a/44283611
 echo "****************** STEP 2/5: docker-entrypoint.sh ************************"
