@@ -80,7 +80,10 @@ start_db() {
   docker run -d --name "$DB_CONTAINER" --network "$NET" --network-alias db \
     -e POSTGRES_DB="$DB_NAME" -e POSTGRES_USER="$DB_USER" -e POSTGRES_PASSWORD="$DB_PASS" \
     -v "$1:/var/lib/postgresql/data" "$IMAGE" >/dev/null
+  wait_until_ready
+}
 
+wait_until_ready() {
   for _ in $(seq 1 60); do
     if docker exec "$DB_CONTAINER" pg_isready -U "$DB_USER" -d "$DB_NAME" >/dev/null 2>&1; then
       # pg_isready goes true slightly before the init scripts finish; make sure
@@ -239,6 +242,51 @@ assert_eq "existing dump survived the failed pass" "1" "$(status_field backup_co
 
 # Restore a good status for the rest of the run.
 run_backup_pass >/dev/null 2>&1
+
+# ---------------------------------------------------------------------------
+step "A pass that starts before postgres does waits for it, but not forever"
+# ---------------------------------------------------------------------------
+# A deploy recreates db and db-backup together, so the first pass can run while
+# postgres is still down or starting. Dumps go to a scratch volume so that the
+# real dump, which the restore test below depends on, is left alone.
+early_pass() {
+  # early_pass [extra docker run args...]
+  docker run --rm --network "$NET" \
+    -e PGHOST=db -e PGUSER="$DB_USER" -e PGPASSWORD="$DB_PASS" -e PGDATABASE="$DB_NAME" \
+    -e BACKUP_DIR=/scratch/pg_backups -e STATUS_DIR=/scratch/status "$@" \
+    -v "$PROJECT-scratch:/scratch" \
+    -v "$SCRIPT_DIR:/backup-scripts:ro" \
+    "$IMAGE" bash /backup-scripts/pg_backup.sh
+}
+scratch_status() { vol_cat "$PROJECT-scratch" status/status.json > "$WORK_DIR/status.json"; }
+
+docker stop "$DB_CONTAINER" >/dev/null
+
+# Postgres never comes back: give up, and still record the failure.
+SECONDS=0
+early_pass -e BACKUP_DB_WAIT_SECONDS=3 >/dev/null 2>&1
+assert_eq "pass exits non-zero when postgres stays down" "1" "$?"
+assert_true "pass gave up instead of hanging (${SECONDS}s)" test "$SECONDS" -lt 30
+scratch_status
+assert_eq "giving up is recorded in the status file" "False" "$(status_field last_attempt_ok)"
+assert_true "recorded error says why ($(status_field error | cut -c1-50))" \
+  grep -q 'pg_dump failed' "$WORK_DIR/status.json"
+
+# A bad setting must not turn into an endless wait or a pass with no status.
+early_pass -e BACKUP_DB_WAIT_SECONDS=soon >/dev/null 2>&1
+assert_eq "a non-numeric wait still ends the pass" "1" "$?"
+
+# Postgres comes up a few seconds after the pass starts: no failure at all.
+early_pass >"$WORK_DIR/early.out" 2>&1 &
+EARLY_PID=$!
+sleep 5
+docker start "$DB_CONTAINER" >/dev/null
+wait "$EARLY_PID"
+assert_eq "pass succeeds once postgres is up" "0" "$?"
+scratch_status
+assert_eq "status reports success, not a failed attempt" "True" "$(status_field last_attempt_ok)"
+wait_until_ready
+docker volume rm -f "$PROJECT-scratch" >/dev/null 2>&1
 
 # ---------------------------------------------------------------------------
 step "Retention pruning"
