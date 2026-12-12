@@ -11,7 +11,7 @@ Two checks. Exit status 0 means both passed; anything else fails the deploy job.
 2. On the servers (DJANGO_ENV of PROD or TEST), every static file in the checkout
    has a byte-identical copy in the image (#1528). A stale image would otherwise
    go live with old CSS and JS and nothing would say so. The reverse is not
-   checked: a file deleted from the checkout but left in the image is harmless.
+   checked: a file deleted from the checkout but left in the image passes.
 
 Why a script instead of ``python -c "import makeabilitylab.settings"``: this
 output goes to a PUBLIC GitHub Actions log, and an uncaught traceback can carry

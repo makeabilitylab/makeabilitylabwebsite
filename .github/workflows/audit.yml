@@ -134,8 +134,8 @@ jobs:
           test "${{ steps.trivy.outcome }}" = "success"
       # The deploy's preflight, run the way the servers run it: in the new image,
       # with the checkout mounted over /code and a server-like config.ini. It
-      # fails when the static files collected into the image don't match the
-      # checkout (#1528). The config is a throwaway: a random key, never used.
+      # fails when a static file in the checkout has no identical copy in the
+      # image (#1528). The config is a throwaway: a random key, never used.
       # Last, so that a failure here doesn't skip the scan.
       - name: Preflight the image
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

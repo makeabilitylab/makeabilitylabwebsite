@@ -262,7 +262,7 @@ docker-compose -f docker-compose-local-dev.yml up -d website
 The app serves these itself (#1528), so each deploy carries the files that match its code:
 
 1. The `Dockerfile` runs `collectstatic` while building the image, into `/staticfiles`. Every file is kept under its own name and under a content-hashed one, plus gzipped copies.
-2. The preflight fails the deploy unless every static file in the checkout has a byte-identical copy in that folder. It doesn't look for the reverse: a file deleted from the checkout but left in the image passes, which is harmless because nothing links to it.
+2. The preflight fails the deploy unless every static file in the checkout has a byte-identical copy in that folder. It doesn't look for the reverse: a file deleted from the checkout but left in the image passes, and stays reachable under `/assets/` until an image is built without it. So a stale image is not caught if the only change was a deletion.
 3. WhiteNoise (inside Gunicorn) serves the folder at `/assets/`. Pages link to the hashed names, which browsers cache for good; a changed file gets a new name.
 
 Things to know:
