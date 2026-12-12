@@ -56,6 +56,10 @@ class Command(BaseCommand):
             try:
                 connection.ensure_connection()
             except OperationalError as exc:
+                # If Postgres dropped the connection during Django's setup
+                # queries, Django keeps the dead connection and the next
+                # ensure_connection() would return without connecting.
+                connection.close()
                 elapsed = time.monotonic() - start
                 if elapsed >= options['timeout']:
                     message = (
@@ -64,10 +68,6 @@ class Command(BaseCommand):
                     )
                     _logger.error("wait_for_db: %s", message)
                     raise CommandError(message) from None
-                # If Postgres dropped the connection during Django's setup
-                # queries, Django keeps the dead connection and the next
-                # ensure_connection() would return without connecting.
-                connection.close()
                 time.sleep(RETRY_SECONDS)
             else:
                 elapsed = time.monotonic() - start

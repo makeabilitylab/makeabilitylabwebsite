@@ -62,6 +62,9 @@ class WaitForDbTests(SimpleTestCase):
                 self.assertRaises(CommandError) as raised:
             call_command("wait_for_db", timeout=5)
         self.assertEqual(self.now, 5)
+        # Every failed attempt is closed, the last one included.
+        self.assertEqual(self.connection.close.call_count,
+                         self.connection.ensure_connection.call_count)
         for text in (str(raised.exception), "".join(logs.output)):
             self.assertIn("OperationalError", text)
             self.assertNotIn("secret-host", text)
@@ -76,8 +79,9 @@ class WaitForDbTests(SimpleTestCase):
 class HalfOpenedConnectionTests(SimpleTestCase):
     """Django's real connection wrapper with a fake driver underneath."""
 
-    # Lifts SimpleTestCase's ban on connecting. Nothing real is opened: the
-    # method that would do it, get_new_connection(), is mocked.
+    # Lifts SimpleTestCase's ban on connecting. The test itself opens nothing,
+    # because get_new_connection() is mocked, but this line does make the runner
+    # create the test database, even when only this module runs.
     databases = {"default"}
 
     def test_each_retry_connects_again(self):
@@ -103,11 +107,11 @@ class DeployWorkflowTests(SimpleTestCase):
         for name in ("deploycse.yml", "deploycse-test.yml"):
             with self.subTest(workflow=name):
                 text = (REPO_ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
-                ups = [line.strip() for line in text.splitlines()
-                       if "docker compose up" in line
-                       and not line.strip().startswith("#")]
+                commands = [line.split("#")[0] for line in text.splitlines()]
+                ups = [line for line in commands if "docker compose up" in line]
                 self.assertTrue(ups)
-                self.assertIn("--force-recreate", ups[-1])
+                for line in ups:
+                    self.assertIn("--force-recreate", line)
 
 
 class EntrypointOrderTests(SimpleTestCase):
