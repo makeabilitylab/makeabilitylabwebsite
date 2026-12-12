@@ -146,6 +146,11 @@ services:
     restart: always
 
     environment:
+      # DEBUG on unless your config.ini sets [Django] DEBUG, which wins. With it
+      # on, CSS and JS are served straight from the source folders, so edits show
+      # up at once; with it off you get the copies made when the image was built
+      # (#1528).
+      - DJANGO_ENV=${DJANGO_ENV:-DEBUG}
       # "true" turns on the project inactivity rule (#1473, settings.py), as the
       # deploy workflows do on the servers via docker-compose.yml. Passed through
       # from your shell; empty (off) by default. See docs/DEPLOYMENT.md,
@@ -182,7 +187,6 @@ services:
 
     # The command to run when the container starts.
     # This executes the docker-entrypoint.sh script, which handles:
-    #   - Collecting static files
     #   - Running database migrations
     #   - Starting the Django development server
     command: ["./docker-entrypoint.sh"]
