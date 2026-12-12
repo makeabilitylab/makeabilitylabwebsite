@@ -103,8 +103,8 @@ build (the `/logs/buildlog.txt` URL this section used to point at now 404s — s
 curl -s https://makeabilitylab-test.cs.washington.edu/version.json | python3 -m json.tool
 ```
 
-- `version` shows which checkout is on the server. It is read from the bind-mounted
-  code, so it changes even if the old image is still running.
+- `version` shows which checkout the running process loaded. The code is bind-mounted,
+  so an old image that restarts after the checkout changed shows the new version too.
 - `static_manifest_hash` shows which static files are live. It comes from inside the
   image and should equal the hash on the `PREFLIGHT OK` line of that deploy's log.
 
