@@ -58,9 +58,10 @@ HARD_CODED_STATIC_RE = re.compile(r"(?<![\w.-])/static/|://[^\s\"'/]+/static/")
 def hard_codes_static(text):
     """Whether our own source hard-codes a static URL, ``/static/`` or ``/assets/``.
 
-    Rendered pages are checked with the pattern alone: there ``/assets/`` is right.
+    Another site's ``https://host/assets/...`` is fine. Rendered pages are checked
+    with the pattern alone: there ``/assets/`` is right.
     """
-    return bool(HARD_CODED_STATIC_RE.search(text.replace("/assets/", "/static/")))
+    return bool(HARD_CODED_STATIC_RE.search(text) or re.search(r"(?<![\w.-])/assets/", text))
 
 
 def in_repo_files(*suffixes):
@@ -95,9 +96,10 @@ class HardCodedStaticUrlTests(SimpleTestCase):
             with self.subTest(text=text):
                 self.assertTrue(hard_codes_static(text))
         for text in ("website/static/website/css/base.css", "url(../img/x.png)",
-                     "static/x", "docs/assets/x.png"):
+                     "static/x", "docs/assets/x.png", "https://example.edu/assets/x.js"):
             with self.subTest(text=text):
                 self.assertFalse(hard_codes_static(text))
+        self.assertNotRegex("/assets/website/x.png", HARD_CODED_STATIC_RE)
 
     def test_the_scan_reaches_css_js_and_templates(self):
         """A skipped folder would make the test above pass on nothing."""
