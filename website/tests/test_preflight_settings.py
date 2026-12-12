@@ -10,7 +10,7 @@ without printing a traceback (the log is public).
 import contextlib
 import importlib.util
 import io
-import json
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -43,7 +43,10 @@ class PreflightStaticTests(SimpleTestCase):
         (self.source / "app").mkdir(parents=True)
         (self.source / "app" / "a.css").write_text("a { color: red; }")
         (self.source / "app" / "b.js").write_text("let b;")
-        (self.source / "app" / ".DS_Store").write_text("collectstatic skips dotfiles")
+        # collectstatic skips dotfiles and dot-folders, so the check must too.
+        (self.source / "app" / ".DS_Store").write_text("x")
+        (self.source / "app" / ".cache").mkdir()
+        (self.source / "app" / ".cache" / "c.js").write_text("x")
         shutil.copytree(self.source, self.root, ignore=shutil.ignore_patterns(".*"))
         self.write_manifest('{"paths": {}, "version": "1.1", "hash": "abc123"}')
 
@@ -70,16 +73,25 @@ class PreflightStaticTests(SimpleTestCase):
         return printed
 
     def test_passes_and_prints_the_manifest_hash_when_everything_matches(self):
-        status, printed = self.run_main()
-        self.assertEqual(status, 0, printed)
-        self.assertIn("PREFLIGHT OK", printed)
-        self.assertIn("abc123", printed)
+        for env in ("TEST", "PROD"):
+            with self.subTest(env=env):
+                status, printed = self.run_main(django_env=env)
+                self.assertEqual(status, 0, printed)
+                self.assertIn("PREFLIGHT OK", printed)
+                self.assertIn("abc123", printed)
 
     def test_fails_when_a_file_differs_from_its_collected_copy(self):
         """A stale image: what went unnoticed until #1528."""
-        (self.source / "app" / "a.css").write_text("a { color: tan; }")  # same length
-        printed = self.assertFails("app/a.css")
-        self.assertNotIn("app/b.js", printed)
+        edited = self.source / "app" / "a.css"
+        edited.write_text("a { color: tan; }")
+        # Same size and modification time, so only comparing the contents tells.
+        collected = (self.root / "app" / "a.css").stat()
+        os.utime(edited, ns=(collected.st_atime_ns, collected.st_mtime_ns))
+        self.assertEqual(edited.stat().st_size, collected.st_size)
+        for env in ("TEST", "PROD"):
+            with self.subTest(env=env):
+                printed = self.assertFails("app/a.css", django_env=env)
+                self.assertNotIn("app/b.js", printed)
 
     def test_fails_when_a_file_was_not_collected(self):
         (self.source / "app" / "new.js").write_text("let n;")
