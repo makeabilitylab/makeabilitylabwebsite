@@ -250,13 +250,14 @@ step "A pass that starts before postgres does waits for it, but not forever"
 # postgres is still down or starting. Dumps go to a scratch volume so that the
 # real dump, which the restore test below depends on, is left alone.
 early_pass() {
-  # early_pass [extra docker run args...]
+  # early_pass [extra docker run args...]. `timeout` turns a wait that never
+  # ends into a failure (exit 124) instead of a harness that hangs.
   docker run --rm --network "$NET" \
     -e PGHOST=db -e PGUSER="$DB_USER" -e PGPASSWORD="$DB_PASS" -e PGDATABASE="$DB_NAME" \
     -e BACKUP_DIR=/scratch/pg_backups -e STATUS_DIR=/scratch/status "$@" \
     -v "$PROJECT-scratch:/scratch" \
     -v "$SCRIPT_DIR:/backup-scripts:ro" \
-    "$IMAGE" bash /backup-scripts/pg_backup.sh
+    "$IMAGE" timeout 90 bash /backup-scripts/pg_backup.sh
 }
 scratch_status() { vol_cat "$PROJECT-scratch" status/status.json > "$WORK_DIR/status.json"; }
 
@@ -273,8 +274,12 @@ assert_true "recorded error says why ($(status_field error | cut -c1-50))" \
   grep -q 'pg_dump failed' "$WORK_DIR/status.json"
 
 # A bad setting must not turn into an endless wait or a pass with no status.
+# Clear the previous pass's status first, so that this checks a new one.
+docker run --rm -v "$PROJECT-scratch:/scratch" "$IMAGE" rm /scratch/status/status.json
 early_pass -e BACKUP_DB_WAIT_SECONDS=soon >/dev/null 2>&1
 assert_eq "a non-numeric wait still ends the pass" "1" "$?"
+scratch_status
+assert_eq "a non-numeric wait still writes a status" "False" "$(status_field last_attempt_ok)"
 
 # Postgres comes up a few seconds after the pass starts: no failure at all.
 early_pass >"$WORK_DIR/early.out" 2>&1 &

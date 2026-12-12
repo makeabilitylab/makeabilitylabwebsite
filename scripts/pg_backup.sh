@@ -152,7 +152,7 @@ prune_old_backups() {
 wait_for_postgres() {
   local started=$SECONDS
   until pg_isready -q; do
-    [ $((SECONDS - started)) -lt "$DB_WAIT_SECONDS" ] || return
+    [ $((SECONDS - started)) -lt "$DB_WAIT_SECONDS" ] || return 0
     sleep 1
   done
 }

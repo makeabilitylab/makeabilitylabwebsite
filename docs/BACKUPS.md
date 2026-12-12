@@ -182,7 +182,9 @@ surface in the admin because it carries no row data.
 
 ## Configuration
 
-Set on the `db-backup` service in `docker-compose.yml`:
+Environment variables read by the `db-backup` service. `docker-compose.yml` sets
+`BACKUP_RETENTION_DAYS`, `BACKUP_POLL_SECONDS` and `BACKUP_RETRY_SECONDS`. The other
+two use the script's defaults; to change one, add it to the service's `environment`.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
