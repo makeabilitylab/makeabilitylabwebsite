@@ -43,7 +43,9 @@ that day's dump, which is why in-volume retention only needs to be 14 days.
 A `db-backup` sidecar service in `docker-compose.yml` runs
 [`scripts/pg_backup.sh`](../scripts/pg_backup.sh) once an hour. The script is a
 single pass: if today's dump doesn't exist yet it makes one, prunes anything past
-retention, and writes a status file.
+retention, and writes a status file. Before dumping it waits up to about a minute
+for Postgres, because a deploy restarts both containers together; if Postgres is
+still down after that, the pass fails and is recorded as failed.
 
 - **Dumps:** `/var/lib/postgresql/data/pg_backups/makeability-YYYY-MM-DD.sql.gz`
   (UTC date, mode 0600).
@@ -58,9 +60,10 @@ Two things in the compose config are load-bearing and shouldn't be "simplified":
 1. `entrypoint` is overridden. Left alone, the postgres image's own entrypoint
    would try to start a second database server on that `PGDATA`.
 2. The scheduling loop lives in `docker-compose.yml`, not inside
-   `pg_backup.sh`. `docker compose up -d` only recreates a container whose
-   *config* changed, so a loop inside the bind-mounted script would keep running
-   stale code after a deploy — and there's no shell access to restart it by hand.
+   `pg_backup.sh`. A loop inside the bind-mounted script would keep running stale
+   code until the container is replaced. Deploys do replace it
+   (`--force-recreate`), but a plain `docker compose up -d` doesn't unless the
+   container's *config* changed, and there's no shell access to restart it by hand.
 
 ## Checking that backups are actually running
 
@@ -179,12 +182,15 @@ surface in the admin because it carries no row data.
 
 ## Configuration
 
-Set on the `db-backup` service in `docker-compose.yml`:
+Environment variables read by the `db-backup` service. `docker-compose.yml` sets
+`BACKUP_RETENTION_DAYS`, `BACKUP_POLL_SECONDS` and `BACKUP_RETRY_SECONDS`. The other
+two use the script's defaults; to change one, add it to the service's `environment`.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `BACKUP_RETENTION_DAYS` | 14 | Delete dumps older than this (never the newest). |
 | `BACKUP_MIN_KEEP` | 1 | Dumps always kept regardless of age. |
+| `BACKUP_DB_WAIT_SECONDS` | 60 | How long a pass waits for Postgres before dumping. |
 | `BACKUP_POLL_SECONDS` | 3600 | Time between passes. |
 | `BACKUP_RETRY_SECONDS` | 300 | Time between passes after a failure. |
 

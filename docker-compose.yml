@@ -22,10 +22,11 @@ services:
   # `entrypoint` MUST stay overridden: the postgres image's own entrypoint would
   # otherwise try to bring up a second server on this PGDATA.
   #
-  # The scheduling loop lives here rather than inside pg_backup.sh on purpose —
-  # `docker compose up -d` only recreates a container whose config changed, so a
-  # loop inside the bind-mounted script would keep running the old code forever
-  # after a deploy. Re-invoking the script each pass makes logic changes deploy.
+  # The scheduling loop lives here rather than inside pg_backup.sh on purpose:
+  # a loop inside the bind-mounted script would keep running the old code until
+  # this container is replaced. Deploys do replace it (--force-recreate), but a
+  # plain `docker compose up -d` doesn't unless its config changed. Re-invoking
+  # the script each pass always runs the current version.
   #
   # The `sleep ... & wait $!` (rather than a plain foreground `sleep`) and the
   # leading `trap` are so `docker compose stop`/`down` return promptly: bash
