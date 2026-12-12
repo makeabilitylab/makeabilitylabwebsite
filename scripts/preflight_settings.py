@@ -8,9 +8,10 @@ is replaced:
 Two checks. Exit status 0 means both passed; anything else fails the deploy job.
 
 1. Django's settings load with this host's config.ini.
-2. On the servers (DJANGO_ENV of PROD or TEST), the static files collected into
-   the image match the checkout byte for byte (#1528). A stale image would
-   otherwise go live with old CSS and JS and nothing would say so.
+2. On the servers (DJANGO_ENV of PROD or TEST), every static file in the checkout
+   has a byte-identical copy in the image (#1528). A stale image would otherwise
+   go live with old CSS and JS and nothing would say so. The reverse is not
+   checked: a file deleted from the checkout but left in the image is harmless.
 
 Why a script instead of ``python -c "import makeabilitylab.settings"``: this
 output goes to a PUBLIC GitHub Actions log, and an uncaught traceback can carry
@@ -122,7 +123,7 @@ def main():
     if problem:
         print(f"PREFLIGHT FAILED: static files: {problem}")
         return 1
-    print("PREFLIGHT OK: settings loaded and static files match the checkout. "
+    print("PREFLIGHT OK: settings loaded and the image has this checkout's static files. "
           f"static_manifest_hash: {read_manifest_hash(settings.STATIC_ROOT)}")
     return 0
 
