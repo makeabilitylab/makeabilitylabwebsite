@@ -24,6 +24,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
+from django.templatetags.static import static
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 
@@ -355,11 +356,11 @@ class NewsAdminWidgetTests(DatabaseTestCase):
         imports = json.loads(maps[0].group(1))["imports"]
         self.assertEqual(
             imports.get("django-prose-editor/editor"),
-            "/static/django_prose_editor/editor.js",
+            static("django_prose_editor/editor.js"),
         )
         self.assertEqual(
             imports.get("django-prose-editor/configurable"),
-            "/static/django_prose_editor/configurable.js",
+            static("django_prose_editor/configurable.js"),
         )
 
         # Every module script, inline or external, in page order. Attribute
@@ -369,8 +370,8 @@ class NewsAdminWidgetTests(DatabaseTestCase):
             for m in re.finditer(r'<script\b[^>]*\stype="module"[^>]*>', body)
         ]
         srcs = {src.group(1) for _, src in modules if src}
-        for src in ("/static/django_prose_editor/editor.js",
-                    "/static/django_prose_editor/configurable.js"):
+        for src in (static("django_prose_editor/editor.js"),
+                    static("django_prose_editor/configurable.js")):
             with self.subTest(src=src):
                 self.assertIn(src, srcs)
         self.assertTrue(modules, "no module scripts on the page")
