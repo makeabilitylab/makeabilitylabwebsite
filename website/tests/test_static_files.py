@@ -55,6 +55,14 @@ IN_REPO_APPS = ("website", "image_cropping", "sortedm2m_filter_horizontal_widget
 HARD_CODED_STATIC_RE = re.compile(r"(?<![\w.-])/static/|://[^\s\"'/]+/static/")
 
 
+def hard_codes_static(text):
+    """Whether our own source hard-codes a static URL, ``/static/`` or ``/assets/``.
+
+    Rendered pages are checked with the pattern alone: there ``/assets/`` is right.
+    """
+    return bool(HARD_CODED_STATIC_RE.search(text.replace("/assets/", "/static/")))
+
+
 def in_repo_files(*suffixes):
     """Yield this repo's own (not vendored-minified) files with these suffixes."""
     for app in IN_REPO_APPS:
@@ -72,24 +80,24 @@ class HardCodedStaticUrlTests(SimpleTestCase):
             for path in in_repo_files(".html", ".css", ".js")
             for number, line in enumerate(
                 path.read_text(encoding="utf-8").splitlines(), 1)
-            if HARD_CODED_STATIC_RE.search(line)
+            if hard_codes_static(line)
         ]
         self.assertEqual(
             offenders, [],
-            "Hard-coded /static/ URL(s). On the servers Apache answers /static/ "
-            "from an old folder. Use {% static %} in templates and a relative "
-            "url(../img/...) in CSS:\n  " + "\n  ".join(offenders))
+            "Hard-coded static URL(s). On the servers Apache answers /static/ from "
+            "an old folder, and /assets/ skips the hashed name. Use {% static %} in "
+            "templates and a relative url(../img/...) in CSS:\n  " + "\n  ".join(offenders))
 
     def test_the_detector(self):
         for text in ("src='/static/website/x.png'", 'url("/static/x.png")',
                      "url(/static/x.png)", "https://example.edu/static/x.png",
-                     "/static/x.js"):
+                     "/static/x.js", "url(/assets/website/x.png)"):
             with self.subTest(text=text):
-                self.assertRegex(text, HARD_CODED_STATIC_RE)
+                self.assertTrue(hard_codes_static(text))
         for text in ("website/static/website/css/base.css", "url(../img/x.png)",
-                     "/assets/website/x.png", "static/x"):
+                     "static/x", "docs/assets/x.png"):
             with self.subTest(text=text):
-                self.assertNotRegex(text, HARD_CODED_STATIC_RE)
+                self.assertFalse(hard_codes_static(text))
 
     def test_the_scan_reaches_css_js_and_templates(self):
         """A skipped folder would make the test above pass on nothing."""
