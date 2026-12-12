@@ -7,7 +7,8 @@ a step fails. The deploy workflows recreate every container at once
 Postgres is still starting up. Without a wait, the schema steps could fail on a
 refused connection and be skipped while the deploy still reports success.
 
-Exits non-zero if the database is still unreachable after ``--timeout`` seconds.
+Exits non-zero if the database is still unreachable after about ``--timeout``
+seconds. The clock is checked between attempts, so the last one can run over.
 The entrypoint reports that and continues, as it does for other steps: a running
 site can still answer ``/version.json``, which needs no database.
 
@@ -16,7 +17,7 @@ connection details.
 
 Usage::
 
-    python manage.py wait_for_db                # up to 60 seconds
+    python manage.py wait_for_db                # up to about 60 seconds
     python manage.py wait_for_db --timeout 120
 """
 
@@ -34,7 +35,7 @@ RETRY_SECONDS = 1
 
 
 class Command(BaseCommand):
-    help = "Waits until the database accepts connections, up to --timeout seconds."
+    help = "Waits until the database accepts connections, up to about --timeout seconds."
 
     # System checks may query the database, which is what is being waited for.
     requires_system_checks = []
@@ -63,6 +64,10 @@ class Command(BaseCommand):
                     )
                     _logger.error("wait_for_db: %s", message)
                     raise CommandError(message) from None
+                # If Postgres dropped the connection during Django's setup
+                # queries, Django keeps the dead connection and the next
+                # ensure_connection() would return without connecting.
+                connection.close()
                 time.sleep(RETRY_SECONDS)
             else:
                 elapsed = time.monotonic() - start

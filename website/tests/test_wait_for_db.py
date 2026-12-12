@@ -12,6 +12,7 @@ from unittest import mock
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import connection
 from django.db.utils import OperationalError, ProgrammingError
 from django.test import SimpleTestCase
 
@@ -68,6 +69,29 @@ class WaitForDbTests(SimpleTestCase):
         with self.assertRaises(ProgrammingError):
             call_command("wait_for_db")
         self.sleep.assert_not_called()
+
+
+class HalfOpenedConnectionTests(SimpleTestCase):
+    """Django's real connection wrapper with a fake driver underneath."""
+
+    # Lifts SimpleTestCase's ban on connecting. Nothing real is opened: the
+    # method that would do it, get_new_connection(), is mocked.
+    databases = {"default"}
+
+    def test_each_retry_connects_again(self):
+        """If Postgres drops the connection during Django's setup queries, the
+        wrapper keeps the dead connection and ensure_connection() then does
+        nothing, so the next attempt would report "ready" without connecting."""
+        wrapper = connection.copy()
+        with mock.patch.object(wrapper, "get_new_connection") as connect, \
+                mock.patch.object(wrapper, "set_autocommit"), \
+                mock.patch.object(wrapper, "init_connection_state") as setup, \
+                mock.patch(f"{MODULE}.connection", wrapper), \
+                mock.patch(f"{MODULE}.time.sleep"):
+            setup.side_effect = [OperationalError("server closed"), None]
+            call_command("wait_for_db", stdout=io.StringIO())
+        self.assertEqual(connect.call_count, 2)
+        self.assertEqual(setup.call_count, 2)
 
 
 class EntrypointOrderTests(SimpleTestCase):
