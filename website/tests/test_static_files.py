@@ -18,6 +18,7 @@ What they guard, roughly in order:
   missing from the image, and the image build and the server agree otherwise.
 """
 
+import gzip
 import html
 import io
 import json
@@ -112,10 +113,12 @@ class CollectedStaticMixin:
             STATIC_ROOT=cls.static_root,
             WHITENOISE_AUTOREFRESH=False,  # index the files at start-up, as a server does
         ))
-        super().setUpClass()
         call_command("collectstatic", interactive=False, stdout=io.StringIO())
         manifest = Path(cls.static_root, "staticfiles.json").read_text(encoding="utf-8")
         cls.manifest = json.loads(manifest)["paths"]
+        # Last: if collecting fails after TestCase has opened its transaction, the
+        # connection stays broken and unrelated test classes fail too.
+        super().setUpClass()
 
     def read_collected(self, name):
         return Path(self.static_root, name).read_text(encoding="utf-8")
@@ -151,7 +154,7 @@ class CollectStaticTests(CollectedStaticMixin, SimpleTestCase):
             name = path.relative_to(REPO_ROOT).as_posix().split("/static/", 1)[1]
             css = self.read_collected(self.manifest[name])
             with self.subTest(css=name):
-                self.assertNotIn("/static/", css)
+                self.assertNotRegex(css, HARD_CODED_STATIC_RE)
                 for url in re.findall(r"url\(\s*['\"]?([^'\")]+)", css):
                     if re.match(r"[a-z]+:|//|#", url):
                         continue  # data:, https: and in-page references
@@ -249,22 +252,30 @@ class ServedPagesTests(CollectedStaticMixin, DatabaseTestCase):
             with self.subTest(page=name):
                 self.assertPage(reverse(name))
 
-    def test_hashed_file_is_cached_forever_and_compressed(self):
-        response = self.client.get(static("website/css/base.css"),
-                                   headers={"accept-encoding": "gzip"})
+    def get_asset(self, url, **headers):
+        """GET a static file and return ``(response, body)``.
+
+        Reading the body to the end is also what closes the file. Calling
+        ``response.close()`` directly would close the test's database connection.
+        """
+        response = self.client.get(url, headers=headers)
         self.assertEqual(response.status_code, 200)
+        return response, response.getvalue()
+
+    def test_hashed_file_is_cached_forever_and_compressed(self):
+        url = static("website/css/base.css")
+        response, body = self.get_asset(url, **{"accept-encoding": "gzip"})
         self.assertIn("immutable", response["Cache-Control"])
         self.assertEqual(response["Content-Encoding"], "gzip")
         self.assertEqual(response["X-Content-Type-Options"], "nosniff")
         self.assertIn("text/css", response["Content-Type"])
-        response.close()
+        self.assertEqual(gzip.decompress(body).decode(),
+                         self.read_collected(url.removeprefix("/assets/")))
 
     def test_unhashed_file_is_cached_briefly(self):
-        response = self.client.get("/assets/website/css/base.css")
-        self.assertEqual(response.status_code, 200)
+        response, _ = self.get_asset("/assets/website/css/base.css")
         self.assertIn("max-age=60", response["Cache-Control"])
         self.assertNotIn("immutable", response["Cache-Control"])
-        response.close()
 
     def test_unknown_file_is_our_404(self):
         response = self.client.get("/assets/website/css/nope.css")

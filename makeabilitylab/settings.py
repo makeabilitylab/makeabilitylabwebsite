@@ -12,7 +12,7 @@ A few things:
   https://docs.djangoproject.com/en/4.2/topics/settings/#altering-settings-at-runtime
 """
 
-import importlib.util # for the optional django-axes wiring
+import importlib.util # for the optional django-axes and WhiteNoise wiring
 import os
 import re # for _HOSTNAME_RE
 import tempfile # for the log-rotation lock-file dir, see _file_log_handler
@@ -927,10 +927,48 @@ MEDIA_URL = '/media/'
 
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/1.9/howto/static-files/
-# URL to use when referring to static files located in STATIC_ROOT.
-# See: https://docs.djangoproject.com/en/4.2/ref/settings/#static-url
-STATIC_URL = '/static/'
-STATIC_ROOT = os.path.join(BASE_DIR, 'static')
+#
+# The app serves its own static files (#1528). `collectstatic` runs while the
+# Docker image is built, into STATIC_ROOT, and WhiteNoise serves that folder at
+# STATIC_URL under content-hashed names. So each deploy carries the CSS and JS
+# that match its code, and browsers fetch a file again only when it changes.
+#
+# - STATIC_ROOT is outside /code because the checkout is bind-mounted over /code,
+#   which would hide anything the image has there.
+# - STATIC_URL is not '/static/' because Apache answers that path on the servers
+#   itself, from an old folder that deploys don't update.
+# - With DEBUG on, `runserver` serves the files straight from the app folders, so
+#   edits show up at once and the collected copies are not used.
+#
+# If the whitenoise package is missing, everything falls back to the old /static/
+# behaviour. That happens when an old image runs a newer checkout, which is
+# possible for a few minutes of a deploy (see AXES_INSTALLED above): pages then
+# keep Apache's old styling instead of losing it. STATIC_SERVING says which mode
+# is live and is reported by /version.json.
+#
+# This must depend on nothing but the package. The image build runs without
+# DJANGO_ENV or config.ini and before anything is collected, and it has to pick
+# the same storage as the server that later runs the image.
+WHITENOISE_INSTALLED = importlib.util.find_spec("whitenoise") is not None
+STATIC_ROOT = '/staticfiles'
+STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+}
+if WHITENOISE_INSTALLED:
+    STATIC_SERVING = "app"
+    STATIC_URL = '/assets/'
+    STORAGES['staticfiles'] = {
+        'BACKEND': 'makeabilitylab.static_storage.ForgivingManifestStaticFilesStorage'}
+    # WhiteNoise's documented position: right after SecurityMiddleware, so static
+    # files get its headers but skip sessions and everything else.
+    MIDDLEWARE.insert(
+        MIDDLEWARE.index('django.middleware.security.SecurityMiddleware') + 1,
+        'whitenoise.middleware.WhiteNoiseMiddleware')
+else:
+    STATIC_SERVING = "legacy: whitenoise is not installed in this image"
+    STATIC_URL = '/static/'
+    STORAGES['staticfiles'] = {
+        'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'}
 
 # Rich text editing for the News admin is handled by django-prose-editor
 # (issue #1269). Configuration is per-field on website/models/news.py
