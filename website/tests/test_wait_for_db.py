@@ -1,5 +1,6 @@
 """
-Tests for the ``wait_for_db`` management command and its place in startup.
+Tests for the ``wait_for_db`` management command, its place in startup, and the
+deploy step that makes it necessary.
 
 Deploys recreate Postgres and the website together, so the website can start
 first. The command must outlast a slow database, give up eventually, and run
@@ -16,6 +17,7 @@ from django.db import connection
 from django.db.utils import OperationalError, ProgrammingError
 from django.test import SimpleTestCase
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
 MODULE = "website.management.commands.wait_for_db"
 
 
@@ -94,10 +96,23 @@ class HalfOpenedConnectionTests(SimpleTestCase):
         self.assertEqual(setup.call_count, 2)
 
 
+class DeployWorkflowTests(SimpleTestCase):
+    def test_both_deploys_replace_the_containers(self):
+        """podman-compose's plain ``up -d`` keeps the old containers when only
+        the image changed, so a deploy goes green without deploying."""
+        for name in ("deploycse.yml", "deploycse-test.yml"):
+            with self.subTest(workflow=name):
+                text = (REPO_ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+                ups = [line.strip() for line in text.splitlines()
+                       if "docker compose up" in line
+                       and not line.strip().startswith("#")]
+                self.assertTrue(ups)
+                self.assertIn("--force-recreate", ups[-1])
+
+
 class EntrypointOrderTests(SimpleTestCase):
     def test_startup_waits_before_any_schema_step(self):
-        text = (Path(__file__).resolve().parents[2] / "docker-entrypoint.sh").read_text(
-            encoding="utf-8")
+        text = (REPO_ROOT / "docker-entrypoint.sh").read_text(encoding="utf-8")
         runs = [line.strip() for line in text.splitlines()
                 if line.strip().startswith("python manage.py ")]
         wait = [i for i, line in enumerate(runs) if "wait_for_db" in line]

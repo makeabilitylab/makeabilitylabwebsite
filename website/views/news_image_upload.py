@@ -19,7 +19,7 @@ returns only the URL (no width/height), so inserted images carry no inline
 dimensions and the responsive ``.news-item-content img`` CSS governs sizing.
 
 Example flow (admin only):
-    GET  /news/upload-image/?CKEditorFuncNum=12   -> renders the upload form
+    GET  /news/upload-image/?CKEditorFuncNum=-1   -> renders the upload form
     POST /news/upload-image/  (multipart: upload, alt_text, CKEditorFuncNum)
         -> saves the file, renders a page that calls the editor callback
 """

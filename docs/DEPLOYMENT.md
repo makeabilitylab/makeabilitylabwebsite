@@ -10,6 +10,7 @@ This document covers the Makeability Lab website's production infrastructure, de
   - [Deployment Pipeline](#deployment-pipeline)
     - [Deploying to Test](#deploying-to-test)
     - [Deploying to Production](#deploying-to-production)
+    - [What a Deploy Restarts](#what-a-deploy-restarts)
     - [Verifying Deployment](#verifying-deployment)
   - [Versioning](#versioning)
     - [Creating a Release](#creating-a-release)
@@ -73,6 +74,22 @@ Production deployments require a version tag:
 git tag 2.1.0
 git push --tags
 ```
+
+### What a Deploy Restarts
+
+The last step of both workflows is `docker compose up -d --force-recreate`, which
+replaces all three containers: the site, Postgres and the backup sidecar. The flag
+is needed because `docker compose` runs podman-compose on these hosts, and its plain
+`up -d` keeps the old containers when only the image was rebuilt.
+
+- The site is down from that step until startup finishes. podman-compose removes
+  the old containers before it creates the new ones, so if creating or starting
+  them fails, nothing is serving until a later deploy succeeds. The image build and
+  the Preflight check run earlier, while the old site is still up.
+- Postgres restarts too, so startup runs `wait_for_db` before the schema steps. It
+  waits about 60 seconds at most, then startup continues anyway. If `debug.log` says
+  `wait_for_db: Database not reachable`, the migrations were probably skipped:
+  re-run the deploy workflow once the database is up.
 
 ### Verifying Deployment
 
