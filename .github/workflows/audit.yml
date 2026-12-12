@@ -29,6 +29,7 @@ on:
     paths:
       - "requirements*.txt"
       - "Dockerfile"
+      - ".dockerignore"
       - ".trivyignore.yaml"
       - ".github/workflows/audit.yml"
 
@@ -131,3 +132,17 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
           test "${{ steps.trivy.outcome }}" = "success"
+      # The deploy's preflight, run the way the servers run it: in the new image,
+      # with the checkout mounted over /code and a server-like config.ini. It
+      # fails when a static file in the checkout has no identical copy in the
+      # image (#1528). The config is a throwaway: a random key, never used.
+      # Last, so that a failure here doesn't skip the scan.
+      - name: Preflight the image
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          printf '[Django]\nSECRET_KEY=%s\nALLOWED_HOSTS=makeabilitylab-test.cs.washington.edu\n' \
+            "$(openssl rand -hex 32)" > "$RUNNER_TEMP/config.ini"
+          chmod 644 "$RUNNER_TEMP/config.ini"
+          docker run --rm -e DJANGO_ENV=TEST -v "$PWD:/code" \
+            -v "$RUNNER_TEMP/config.ini:/code/config.ini:ro" \
+            makelab_image:audit python scripts/preflight_settings.py

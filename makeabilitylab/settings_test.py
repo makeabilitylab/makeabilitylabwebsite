@@ -56,3 +56,13 @@ AXES_ENABLED = False
 # Run banner video conversions (#1468) inside the on_commit callback instead of
 # a background thread, so a test can capture the callback and see the result.
 BANNER_VIDEO_CONVERT_INLINE = True
+
+# Plain, unhashed static files (#1528). The test runner turns DEBUG off, and the
+# real storage would then need a collected manifest, which a checkout doesn't
+# have. test_static_files.py switches back to the real one.
+STORAGES = {
+    **STORAGES,  # noqa: F405
+    "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+}
+# Don't scan STATIC_ROOT each time a test client is created.
+WHITENOISE_AUTOREFRESH = True

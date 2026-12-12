@@ -23,7 +23,7 @@
   --navbar-dark-text-color-hover: rgba(255, 255, 255, 0.5);
   --navbar-dark-font-weight: 300;
   --navbar-dark-font-weight-active: 500;
-  --navbar-dark-ml-logo-src: url("/static/website/img/logos/makelab_logo_white_no_text_100x67.png");
+  --navbar-dark-ml-logo-src: url("../img/logos/makelab_logo_white_no_text_100x67.png");
 
   /* Light navbar theme */
   --navbar-light-bg-color: rgba(255, 255, 255, 0.9);
@@ -31,7 +31,7 @@
   --navbar-light-text-color-hover: rgba(0, 0, 0, 0.5);
   --navbar-light-font-weight: 300;
   --navbar-light-font-weight-active: 500;
-  --navbar-light-ml-logo-src: url("/static/website/img/logos/makelab_logo_v3_white_with_colors_no_text_100x68.png");
+  --navbar-light-ml-logo-src: url("../img/logos/makelab_logo_v3_white_with_colors_no_text_100x68.png");
 
   /* Active theme (defaults to dark) */
   --navbar-bg-color: var(--navbar-dark-bg-color);

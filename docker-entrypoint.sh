@@ -3,10 +3,9 @@
 # This docker-entrypoint script is based on https://stackoverflow.com/a/33993532/388117
 
 echo "*************** docker-entrypoint.sh ***************************"
-echo "Running 'docker-entrypoint.sh', which executes three things"
-echo "1. Collects static files"
-echo "2. Applies database migrations"
-echo "3. Starts server"
+echo "Running 'docker-entrypoint.sh', which executes two things"
+echo "1. Applies database migrations"
+echo "2. Starts server"
 echo "******************************************"
 
 echo "But first, let's print out some environment-related contexts to ensure we're all on the same page:"
@@ -73,11 +72,8 @@ BUILT_AT=$(date --iso-8601=seconds 2>/dev/null || echo "unknown")
 printf '{"git_sha": "%s", "built_at": "%s"}\n' "$GIT_SHA" "$BUILT_AT" > build-info.json
 cat build-info.json
 
-# Collect static files
-echo "****************** STEP 1/5: docker-entrypoint.sh ************************"
-echo "1. Collecting static files"
-echo "******************************************"
-python manage.py collectstatic --noinput
+# Static files are not collected here: the Dockerfile does it while building the
+# image (#1528).
 
 #python manage.py datetodatetime
 
@@ -246,9 +242,9 @@ python manage.py warm_api_thumbnails
 # static-file serving under DEBUG=True. See issue #1034.
 #
 # This swap is entirely inside the container -- UW CSE's Apache still reverse-
-# proxies dynamic requests to 127.0.0.1:8571 (-> container :8000) and serves
-# /static/ and /media/ directly, exactly as before -- so it ships via the
-# normal push-to-deploy path with no Apache/IT changes.
+# proxies requests to 127.0.0.1:8571 (-> container :8000) and serves /media/
+# directly -- so it ships via the normal push-to-deploy path with no Apache/IT
+# changes. CSS, JS and images come from Gunicorn too, at /assets/ (#1528).
 #
 # Gunicorn tuning (overridable via env vars in the compose file):
 #   GUNICORN_WORKERS  number of worker processes. The (2*cores)+1 rule of thumb

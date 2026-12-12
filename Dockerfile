@@ -85,12 +85,22 @@ RUN pip3 install --no-cache-dir -r requirements.txt
 # dependency cache layer.
 COPY . /code/
 
+# Collect the CSS, JS and images into /staticfiles, which WhiteNoise serves at
+# /assets/ (#1528; see STATIC_ROOT in settings.py). Doing it here means every
+# image carries the static files that match its code, and a stylesheet that
+# references a missing file fails the build instead of shipping.
+#
+# /staticfiles is outside /code because the checkout is mounted over /code at
+# runtime. It stays owned by root: the app only reads it.
+RUN python manage.py collectstatic --noinput \
+    && chmod -R a+rX /staticfiles
+
 # Copy custom ImageMagick policy to allow PDF processing.
 # See: https://github.com/makeabilitylab/makeabilitylabwebsite/issues/974
 COPY imagemagick-policy.xml /etc/ImageMagick-6/policy.xml
 
 # Set ownership so the apache user can write to necessary directories
-# (static files, migrations, media uploads, etc.)
+# (migrations, media uploads, etc.)
 #
 # Note: On WSL2, you may still encounter permission errors. If so, ensure
 # you've run the chmod commands from CONTRIBUTING.md before building.
@@ -101,5 +111,5 @@ RUN chown -R apache:apache /code/
 USER apache
 
 # Start the application via the entrypoint script, which handles
-# migrations, static file collection, and starting the dev server.
+# migrations and starting the server.
 CMD ["/code/docker-entrypoint.sh"]
