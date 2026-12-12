@@ -795,7 +795,7 @@ State is persisted via URL parameters for easy sharing and bookmarking.
         }
         
         // Use the pre-computed image URL from Django
-        const imageUrl = person.image_url || '/static/website/images/placeholder-person.png';
+        const imageUrl = person.image_url || "{% static 'website/img/placeholder-user.png' %}";
         
         // Determine publication indicator class
         // "Published on project" takes priority if both are enabled

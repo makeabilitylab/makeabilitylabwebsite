@@ -372,10 +372,10 @@
   }
 
   #uw-footer-icon img {
-    content: url("/static/website/img/logos/uw_solo_white_w_logo.png");
+    content: url("../img/logos/uw_solo_white_w_logo.png");
   }
 
   #umd-footer-icon img {
-    content: url("/static/website/img/logos/umd_logo_white.png");
+    content: url("../img/logos/umd_logo_white.png");
   }
 }
