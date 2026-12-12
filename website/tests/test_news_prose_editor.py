@@ -235,6 +235,27 @@ class NewsImageUploadViewTests(DatabaseTestCase):
         resp = self.client.post(self.url, {"CKEditorFuncNum": "1"})
         self.assertEqual(resp.status_code, 403)
 
+    @override_settings(MEDIA_ROOT=_TMP_MEDIA)
+    def test_negative_func_num_survives_the_upload(self):
+        """The editor numbers its callbacks -1, -2, ... (``--_ckFuncNum`` in
+        django-prose-editor's figure.js). Dropping the minus-signed number saved
+        the file but never inserted the image, with no error shown."""
+        self.client.force_login(self.staff)
+        resp = self.client.get(self.url, {"CKEditorFuncNum": "-1"})
+        self.assertIn('name="CKEditorFuncNum" value="-1"', resp.content.decode())
+
+        upload = SimpleUploadedFile("negative.gif", _GIF_1PX, content_type="image/gif")
+        resp = self.client.post(self.url, {"CKEditorFuncNum": "-1", "upload": upload})
+        self.assertEqual(resp.context["func_num"], "-1")
+        self.assertIn("/uploads/", resp.context["uploaded_url"])
+
+    def test_malformed_negative_func_num_is_dropped(self):
+        self.client.force_login(self.staff)
+        for value in ("-", "--1", "1-1", "-1\n", "-1;alert(1)", "-\u0663"):
+            with self.subTest(value=value):
+                resp = self.client.get(self.url, {"CKEditorFuncNum": value})
+                self.assertEqual(resp.context["func_num"], "")
+
     def test_non_numeric_func_num_is_dropped(self):
         self.client.force_login(self.staff)
         resp = self.client.get(self.url, {"CKEditorFuncNum": "1);alert(1"})

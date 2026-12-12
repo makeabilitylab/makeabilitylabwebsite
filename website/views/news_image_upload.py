@@ -25,6 +25,7 @@ Example flow (admin only):
 """
 
 import os
+import re
 
 from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
@@ -40,6 +41,9 @@ from website.utils.upload_validators import validate_image_upload
 __all__ = ["news_image_upload"]
 
 _TEMPLATE = "website/news_image_picker.html"
+
+# [0-9] rather than \d, which also matches non-ASCII digits.
+_FUNC_NUM_RE = re.compile(r"-?[0-9]+")
 
 
 @staff_member_required
@@ -59,10 +63,9 @@ def news_image_upload(request):
         or request.POST.get("CKEditorFuncNum")
         or ""
     )
-    # The editor always sends a number; anything else is dropped rather than
-    # echoed into the page's script. isascii() as well, because isdigit() also
-    # accepts digits such as "\u00b2" and Arabic-Indic numerals.
-    if not (func_num.isascii() and func_num.isdigit()):
+    # The editor always sends an integer, and a NEGATIVE one: it counts down from
+    # -1. Anything else is dropped rather than echoed into the page's script.
+    if not _FUNC_NUM_RE.fullmatch(func_num):
         func_num = ""
 
     if request.method == "GET":
