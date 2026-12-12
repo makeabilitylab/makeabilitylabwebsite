@@ -92,7 +92,7 @@ def static_problem(settings):
     if mismatched:
         listed = "".join(f"\n  {name}" for name in mismatched[:MAX_LISTED])
         return (f"{len(mismatched)} static file(s) in this image differ from the checkout, "
-                f"so the image is stale or incomplete. First {MAX_LISTED} at most:{listed}")
+                f"so the image is stale or incomplete (up to {MAX_LISTED} listed):{listed}")
     return None
 
 

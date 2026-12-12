@@ -78,7 +78,6 @@ If you dev on Windows, you should use [WSL2](https://docs.microsoft.com/en-us/wi
     ```bash
     chmod 755 docker-entrypoint.sh
     chmod 777 media
-    mkdir -p static && chmod -R 777 static/
     mkdir -p website/migrations && chmod -R 777 website/
     ```
 5.  **Build and Run:**
@@ -108,7 +107,9 @@ Or use the convenience script:
 
 The site will be available at [http://localhost:8571](http://localhost:8571).
 
-> **Note:** You don't need to rebuild the image unless you modify `Dockerfile` or `docker-compose.yml`. Code changes are reflected automatically.
+> **Note:** You don't need to rebuild the image unless you modify `Dockerfile` or `requirements.txt`. Code changes are reflected automatically.
+
+> **CSS and JS edits not showing up?** They are live only with `DEBUG` on, which is the default here (`docker-compose-local-dev.yml` sets `DJANGO_ENV=DEBUG`). A `DEBUG` value in your `config.ini` takes precedence. With `DEBUG` off, the site serves the copies made when the image was built, so rebuild it (`docker-compose -f docker-compose-local-dev.yml up --build`) to refresh them. If you have a `static/` folder at the top of the repo, it is left over from an older setup and can be deleted.
 
 ## Opening the Project in VSCode (WSL2)
 

@@ -152,7 +152,7 @@ def version(request):
         # uploads over 10 MB are refused until the image is rebuilt.
         "ffmpeg": video_utils.ffmpeg_available(),
         # Who serves CSS and JS, and which collected set (#1528). The hash is
-        # null when there is no manifest: legacy mode, or local dev.
+        # null in legacy mode, or when the image has no manifest.
         "static_serving": settings.STATIC_SERVING,
         "static_manifest_hash": getattr(staticfiles_storage, "manifest_hash", None) or None,
     }

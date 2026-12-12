@@ -12,11 +12,13 @@ This document covers the Makeability Lab website's production infrastructure, de
     - [Deploying to Production](#deploying-to-production)
     - [What a Deploy Restarts](#what-a-deploy-restarts)
     - [Verifying Deployment](#verifying-deployment)
+    - [Rolling Back](#rolling-back)
   - [Versioning](#versioning)
     - [Creating a Release](#creating-a-release)
   - [Server Configuration](#server-configuration)
     - [Configuration File](#configuration-file)
     - [Environment Variables](#environment-variables)
+    - [Static Files (CSS, JS, images)](#static-files-css-js-images)
     - [Static Files vs. Dynamic Requests (Apache routing)](#static-files-vs-dynamic-requests-apache-routing)
     - [Search Engine Indexing (Sitemap & Google Search Console)](#search-engine-indexing-sitemap--google-search-console)
   - [Debugging \& Logging](#debugging--logging)
@@ -101,9 +103,26 @@ build (the `/logs/buildlog.txt` URL this section used to point at now 404s — s
 curl -s https://makeabilitylab-test.cs.washington.edu/version.json | python3 -m json.tool
 ```
 
-Match `git_sha` against the commit you pushed — **not `built_at`**, which has read
-fresh while the host served stale code. The build log is the workflow run's log
+A deploy is confirmed when both of these hold:
+
+- `version` is the new `ML_WEBSITE_VERSION`;
+- `static_manifest_hash` equals the hash on the `PREFLIGHT OK` line of that
+  deploy's log.
+
+You need both. `version` is read from the bind-mounted checkout, so it changes even
+if the old image is still running; the hash comes from inside the image. (The hash
+changes only when a static file does, so after a deploy that touched no CSS, JS or
+image it stays the same.) `static_serving` should read `"app"`; `"legacy: ..."` means
+an old image is running the new checkout. `git_sha` currently reads `unknown` on the
+servers (#1459), and **`built_at` proves nothing**: it has read fresh while the host
+served stale code. The build log is the workflow run's log
 in the repository's GitHub Actions tab (`gh run list --workflow=deploycse-test.yml`).
+
+### Rolling Back
+
+Revert the merge commit on `master` and push: that deploys the previous code to the
+test server, static files included, because they are part of the image. If a tagged
+release is bad, tag the revert. Nothing on the servers has to be changed by hand.
 
 ### Image dependency: ffmpeg (banner videos, #1468)
 
@@ -120,7 +139,7 @@ is rebuilt. Locally, rebuild with `./run-docker-local-dev.sh --build`.
 
 After a deploy that changes this, check on the test server before tagging:
 
-- `/version.json` shows the new `git_sha` and `"ffmpeg": true`;
+- `/version.json` shows the new version and `"ffmpeg": true`;
 - in `/admin`, upload a banner video: the banner list's **Video** column reads
   `converting…`, then the converted size (reload to see it change);
 - uploads of about 100, 200 and 250 MB succeed through the CSE proxy (its body
@@ -160,7 +179,7 @@ View current and past versions on the [Releases page](https://github.com/makeabi
    git push --tags
    ```
 
-5. Verify the deploy landed via [`/version.json`](https://makeabilitylab.cs.washington.edu/version.json) — check `git_sha`, not `built_at`
+5. Verify the deploy landed via [`/version.json`](https://makeabilitylab.cs.washington.edu/version.json), as described in [Verifying Deployment](#verifying-deployment)
 
 ## Server Configuration
 
@@ -187,7 +206,9 @@ Both deploy workflows run a **preflight** step (`scripts/preflight_settings.py`)
 that loads the settings in a throwaway container before replacing the running
 site. A config that fails this check turns the deploy job red, with the reason
 in that run's GitHub Actions log. The log is public, so the reason names the
-setting and the kind of error but never shows a value.
+setting and the kind of error but never shows a value. The same step compares the
+static files in the new image with the checkout (see
+[Static Files](#static-files-css-js-images)).
 
 When the preflight fails, the running container is not replaced and normally
 keeps answering. It is, however, already running on top of the new checkout, so
@@ -237,9 +258,25 @@ docker-compose -f docker-compose-local-dev.yml up -d website
 
 `docker-compose restart` does not re-read the environment, so use `up -d`; `unset` the variable and run `up -d website` again to turn the rule back off. Don't put it in a `.env` file: `.env` is not gitignored in this repo.
 
+### Static Files (CSS, JS, images)
+
+The app serves these itself (#1528), so each deploy carries the files that match its code:
+
+1. The `Dockerfile` runs `collectstatic` while building the image, into `/staticfiles`. Every file is kept under its own name and under a content-hashed one, plus gzipped copies.
+2. The preflight compares that folder with the checkout, byte for byte, and fails the deploy if they differ.
+3. WhiteNoise (inside Gunicorn) serves the folder at `/assets/`. Pages link to the hashed names, which browsers cache for good; a changed file gets a new name.
+
+Things to know:
+
+- **A stylesheet that references a missing file fails the build**, and with it the deploy, while the old site keeps running. The error names the stylesheet and the file. Django also rewrites `url()` inside CSS comments, so a made-up path in a comment fails the build as well.
+- **`/static/` is not ours any more.** On both servers Apache answers it from an old folder that deploys don't update. Nothing on the site should link there. It is still the fallback when an old image runs a newer checkout (`static_serving: "legacy: ..."`), so leave the alias in place.
+- **After a deploy, a tab that was already open** can request a hashed file that no longer exists and get a 404 until it is reloaded.
+- **Disk:** the collected files add about 112 MB to each image built from a changed checkout, and the deploys don't remove old images.
+- The list of collected files is public at `/assets/staticfiles.json`.
+
 ### Static Files vs. Dynamic Requests (Apache routing)
 
-On both servers, Apache sits in front of the Django container. It serves any URL that maps to a **real file** directly, and only **proxies to Django** (over plain HTTP) for paths that have no matching file. This has a few non-obvious consequences:
+On both servers, Apache sits in front of the Django container. It serves `/media/`, `/static/` (an old copy, see above) and any URL that maps to a **real file** directly, and **proxies to Django** (over plain HTTP) everything else, `/assets/` included. This has a few non-obvious consequences:
 
 - **`/robots.txt` is a static file** — it is the top-level [`robots.txt`](../robots.txt) committed in the repo root, served by Apache from the project checkout. To change crawler rules or the advertised sitemap, edit that file and deploy. A Django view/route for `/robots.txt` would be dead code on the servers (it only runs under local `runserver`, which diverges from production).
 - **`/sitemap.xml` is dynamic** — no such file exists, so Apache proxies it to Django's `django.contrib.sitemaps` (see `website/sitemaps.py`), which builds the XML from the database on each request.
@@ -366,11 +403,10 @@ both the flag and that records are actually landing on disk:
 HOST=https://makeabilitylab-test.cs.washington.edu   # or the prod host
 curl -s $HOST/version.json | python3 -m json.tool
 # expect: "log_to_file": true, "log_file": "/code/media/debug.log",
-#         and a "git_sha" matching the commit you pushed
 ```
 
-Match `git_sha` — **not `built_at`**, which has shown fresh on a stuck auto-deploy
-serving stale code. Then confirm records are really being written (this has to be
+First make sure this is the new build ([Verifying Deployment](#verifying-deployment)).
+Then confirm records are really being written (this has to be
 SSH; there is no web path to the log):
 
 ```bash
