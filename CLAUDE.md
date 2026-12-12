@@ -53,7 +53,7 @@ A superuser is required to use `/admin` and add content; create one with `python
 - **Push to `master`** → auto-deploys to `makeabilitylab-test.cs.washington.edu` via the `deployCSETest` GitHub Actions workflow (self-hosted CSE runner).
 - **Push a SemVer tag (e.g. `git tag 2.3.2 && git push --tags`)** → deploys to production `makeabilitylab.cs.washington.edu`.
 - Bump `ML_WEBSITE_VERSION` and `ML_WEBSITE_VERSION_DESCRIPTION` in `makeabilitylab/settings.py` when cutting a release.
-- Application logs: read `debug.log` over SSH on `makelab1`/`makelab2`/`recycle` under `/cse/web/research/makelab/www[-test]/`. Build/deploy logs are the workflow run logs in GitHub Actions (public: never print secrets there). **The web `/logs/` URL is gone — every path under it 404s on both hosts.** Confirm what a server is running with `/version.json`: the new `version`, and `static_manifest_hash` equal to the one in that deploy's Preflight log (not `built_at`; `git_sha` reads `unknown`, #1459). See `docs/DEPLOYMENT.md`.
+- Application logs: read `debug.log` over SSH on `makelab1`/`makelab2`/`recycle` under `/cse/web/research/makelab/www[-test]/`. Build/deploy logs are the workflow run logs in GitHub Actions (public: never print secrets there). **The web `/logs/` URL is gone — every path under it 404s on both hosts.** Check a deploy with `/version.json`: `version` is the checkout's, and `static_manifest_hash` should equal the one in that deploy's Preflight log. That proves the new image is running only if a static file changed. Don't rely on `built_at`; `git_sha` reads `unknown` (#1459). See `docs/DEPLOYMENT.md`.
 
 ### Server access model (important — shapes how anything ships to prod/test)
 

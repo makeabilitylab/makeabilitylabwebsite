@@ -62,9 +62,10 @@ log (the old ``/logs/`` URL is gone; see docs/DEPLOYMENT.md).
 ``static_serving`` is ``"app"`` when this process serves its own CSS and JS
 (#1528); anything else names why it fell back to Apache's old ``/static/`` copy.
 ``static_manifest_hash`` identifies the static files the process loaded from its
-image. ``version`` is read from the bind-mounted checkout, so on its own it
-doesn't prove which image is running. A deploy is confirmed when the version is
-new *and* this hash equals the one in that deploy's preflight log.
+image, and should equal the hash in that deploy's preflight log. ``version`` is
+read from the bind-mounted checkout, so it doesn't say which image is running.
+The hash does only when a static file changed; otherwise the old image has the
+same one. See "Verifying Deployment" in docs/DEPLOYMENT.md.
 """
 
 import json

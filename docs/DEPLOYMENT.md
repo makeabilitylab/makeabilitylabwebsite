@@ -103,16 +103,15 @@ build (the `/logs/buildlog.txt` URL this section used to point at now 404s — s
 curl -s https://makeabilitylab-test.cs.washington.edu/version.json | python3 -m json.tool
 ```
 
-A deploy is confirmed when both of these hold:
+- `version` shows which checkout is on the server. It is read from the bind-mounted
+  code, so it changes even if the old image is still running.
+- `static_manifest_hash` shows which static files are live. It comes from inside the
+  image and should equal the hash on the `PREFLIGHT OK` line of that deploy's log.
 
-- `version` is the new `ML_WEBSITE_VERSION`;
-- `static_manifest_hash` equals the hash on the `PREFLIGHT OK` line of that
-  deploy's log.
-
-You need both. `version` is read from the bind-mounted checkout, so it changes even
-if the old image is still running; the hash comes from inside the image. (The hash
-changes only when a static file does, so after a deploy that touched no CSS, JS or
-image it stays the same.) `static_serving` should read `"app"`; `"legacy: ..."` means
+If a CSS, JS or image file changed, a matching hash also proves that the new image is
+running. **If none changed, it doesn't:** the hash is the same in the old image. Nothing
+in `/version.json` tells the two apart then, so check something the change itself
+affects. `static_serving` should read `"app"`; `"legacy: ..."` means
 an old image is running the new checkout. `git_sha` currently reads `unknown` on the
 servers (#1459), and **`built_at` proves nothing**: it has read fresh while the host
 served stale code. The build log is the workflow run's log
