@@ -31,7 +31,9 @@ Example::
       "log_file": "/code/media/debug.log",
       "log_rotation": "ConcurrentRotatingFileHandler",
       ...
-      "ffmpeg": true
+      "ffmpeg": true,
+      "static_serving": "app",
+      "static_manifest_hash": "0c2f6a1be4d7"
     }
 
 The ``server`` field is the WSGI server's self-reported ``SERVER_SOFTWARE``
@@ -56,6 +58,14 @@ Note that ``log_to_file: true`` only means the log *directory* was writable at
 startup. To confirm records are really landing, tail the file over SSH at
 ``/cse/web/research/makelab/www[-test]/debug.log`` -- there is no web path to the
 log (the old ``/logs/`` URL is gone; see docs/DEPLOYMENT.md).
+
+``static_serving`` is ``"app"`` when this process serves its own CSS and JS
+(#1528); anything else names why it fell back to Apache's old ``/static/`` copy.
+``static_manifest_hash`` identifies the static files the process loaded from its
+image, and should equal the hash in that deploy's preflight log. ``version`` is
+read from the bind-mounted checkout, so it doesn't say which image is running.
+The hash does only when a static file changed; otherwise the old image has the
+same one. See "Verifying Deployment" in docs/DEPLOYMENT.md.
 """
 
 import json
@@ -63,6 +73,7 @@ import logging
 import os
 
 from django.conf import settings
+from django.contrib.staticfiles.storage import staticfiles_storage
 from django.http import JsonResponse
 
 from website.utils import video_utils
@@ -141,6 +152,10 @@ def version(request):
         # missing (the checkout is ahead of the image), so banner video
         # uploads over 10 MB are refused until the image is rebuilt.
         "ffmpeg": video_utils.ffmpeg_available(),
+        # Who serves CSS and JS, and which collected set (#1528). The hash is
+        # null in legacy mode, or when the image has no manifest.
+        "static_serving": settings.STATIC_SERVING,
+        "static_manifest_hash": getattr(staticfiles_storage, "manifest_hash", None) or None,
     }
     response = JsonResponse(payload)
     response["Cache-Control"] = "no-store"

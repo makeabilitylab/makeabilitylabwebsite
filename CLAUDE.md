@@ -22,7 +22,7 @@ docker-compose -f docker-compose-local-dev.yml up
 docker-compose down
 ```
 
-Site → http://localhost:8571 (container's 8000 mapped to host's 8571). Postgres exposed at host port `6543` (container 5432). The project root is bind-mounted to `/code`, so edits hot-reload — no rebuild needed unless `Dockerfile` or `requirements.txt` changes.
+Site → http://localhost:8571 (container's 8000 mapped to host's 8571). Postgres exposed at host port `6543` (container 5432). The project root is bind-mounted to `/code`, so edits hot-reload — no rebuild needed unless `Dockerfile` or `requirements.txt` changes. (CSS/JS edits show up live only with `DEBUG` on, which is the default in `docker-compose-local-dev.yml`; see [Static files](#static-files-1528).)
 
 To get a shell inside the running container:
 
@@ -53,7 +53,7 @@ A superuser is required to use `/admin` and add content; create one with `python
 - **Push to `master`** → auto-deploys to `makeabilitylab-test.cs.washington.edu` via the `deployCSETest` GitHub Actions workflow (self-hosted CSE runner).
 - **Push a SemVer tag (e.g. `git tag 2.3.2 && git push --tags`)** → deploys to production `makeabilitylab.cs.washington.edu`.
 - Bump `ML_WEBSITE_VERSION` and `ML_WEBSITE_VERSION_DESCRIPTION` in `makeabilitylab/settings.py` when cutting a release.
-- Application logs: read `debug.log` over SSH on `makelab1`/`makelab2`/`recycle` under `/cse/web/research/makelab/www[-test]/`. Build/deploy logs are the workflow run logs in GitHub Actions (public: never print secrets there). **The web `/logs/` URL is gone — every path under it 404s on both hosts.** Confirm what a server is running with `/version.json` (`git_sha`, not `built_at`). See `docs/DEPLOYMENT.md`.
+- Application logs: read `debug.log` over SSH on `makelab1`/`makelab2`/`recycle` under `/cse/web/research/makelab/www[-test]/`. Build/deploy logs are the workflow run logs in GitHub Actions (public: never print secrets there). **The web `/logs/` URL is gone — every path under it 404s on both hosts.** Check a deploy with `/version.json`: `version` is the checkout's, and `static_manifest_hash` should equal the one in that deploy's Preflight log. That proves the new image is running only if a static file changed. Don't rely on `built_at`; `git_sha` reads `unknown` (#1459). See `docs/DEPLOYMENT.md`.
 
 ### Server access model (important — shapes how anything ships to prod/test)
 
@@ -75,7 +75,7 @@ The maintainer does **not** have shell or admin access to the test or production
 - `makeabilitylabwebsite/` → **not** a Python package; legacy folder holding deploy shell scripts (`rebuildanddeploy.sh`, `command`, `command-test`) formerly used by the deploy webhook (deploys now run from `.github/workflows/deploycse*.yml`). Don't confuse it with the Django project package above.
 - `sortedm2m_filter_horizontal_widget/` → a vendored, locally-modified fork of the upstream `sortedm2m-filter-horizontal-widget` package (upstream is incompatible with Django 5.2). It is listed in `INSTALLED_APPS`; treat it as project source code, not a third-party library.
 - `media/` → user-uploaded content (publications PDFs, images, talks). Bind-mounted, persists across container restarts.
-- `static/` → output of `collectstatic`; do not edit by hand. Source assets live under `website/static/`.
+- Static assets (CSS, JS, images) live under `website/static/` and the other two in-repo apps' `static/` folders. There is no collected copy in the checkout: `collectstatic` writes to `/staticfiles` inside the image (see [Static files](#static-files-1528)). A `static/` folder at the repo root is a leftover from before #1528 and can be deleted.
 
 ### The `website` app is split by concern, one file per model
 
@@ -148,7 +148,19 @@ the existing viewset/serializer pattern and keep `v1` fields additive-only
 
 ### Container startup side effects (`docker-entrypoint.sh`)
 
-Every container start runs, in order: `tidy_rotated_logs` → `collectstatic` → `wait_for_db` (deploys recreate Postgres too, so it may still be starting) → `makemigrations` → `migrate` → `makemigrations website` → `migrate website` → `add_missing_model_columns` → `delete_unused_files` → `thumbnail_cleanup` → `generate_slugs_for_old_news_items` → `auto_close_project_roles` → `remove_year_from_forum_name` → `fix_sortedm2m_columns` → `setup_admin_groups` → `sanitize_rich_text_fields --dry-run` (report only, until its `debug.log` output has been reviewed on both servers) → `seed_sidewalk_participants` → `warm_api_thumbnails` → `runserver 0.0.0.0:8000`. The repeated `makemigrations website` step is intentional (fixes first-run issues). If you add a one-shot data migration command under `website/management/commands/`, decide whether it belongs in this startup sequence.
+Every container start runs, in order: `tidy_rotated_logs` → `wait_for_db` (deploys recreate Postgres too, so it may still be starting) → `makemigrations` → `migrate` → `makemigrations website` → `migrate website` → `add_missing_model_columns` → `delete_unused_files` → `thumbnail_cleanup` → `generate_slugs_for_old_news_items` → `auto_close_project_roles` → `remove_year_from_forum_name` → `fix_sortedm2m_columns` → `setup_admin_groups` → `sanitize_rich_text_fields --dry-run` (report only, until its `debug.log` output has been reviewed on both servers) → `seed_sidewalk_participants` → `warm_api_thumbnails` → `runserver 0.0.0.0:8000`. The repeated `makemigrations website` step is intentional (fixes first-run issues). If you add a one-shot data migration command under `website/management/commands/`, decide whether it belongs in this startup sequence.
+
+### Static files (#1528)
+
+The app serves its own CSS, JS and images. `collectstatic` runs in the `Dockerfile`, into `/staticfiles` (outside `/code`, which the checkout is mounted over), and WhiteNoise serves that folder at `/assets/` under content-hashed names with a ten-year `Cache-Control`. On the servers Apache answers everything under `/static/` from an old folder that deploys never update.
+
+- **Never hard-code `/static/` (or `/assets/`).** Use `{% static %}` in templates and relative `url(../img/...)` in CSS. `test_static_files.py` fails on either in an `.html`, `.css` or `.js` file; Python files are not scanned.
+- **A CSS reference to a missing file fails the image build**, so the deploy stops. Django also rewrites `url()` inside CSS comments, so an example path in a comment has to exist too. In a page, a missing file just 404s (`makeabilitylab/static_storage.py`).
+- **The choice of storage in `settings.py` depends only on whether `whitenoise` is importable**, never on `DEBUG` or `DJANGO_ENV`: the image build has neither, and it must pick the same storage as the server. Without the package (an old image on a newer checkout) settings fall back to `/static/`; `/version.json` then reports `static_serving` as `legacy: ...`.
+- **The deploy preflight checks that every static file in the checkout has a byte-identical copy in the image** (not the reverse: a file deleted from the checkout but still in the image passes) and prints the manifest hash, which `/version.json` reports as `static_manifest_hash`. An in-repo app that gains a `static/` folder must be added to `STATIC_SOURCE_DIRS` in `scripts/preflight_settings.py` (a test checks).
+- **Locally with `DEBUG` on**, `runserver` serves live files from the app folders, unhashed. With `DEBUG` off you get the copies frozen when the image was built; rebuild it to refresh them.
+- `settings_test.py` uses plain storage; a test that needs the real one uses `CollectedStaticMixin` in `test_static_files.py`.
+- Unhashed copies are kept on purpose: `makelab-logo.js` builds its `art_data/*.json` URLs itself, and the preflight compares against them.
 
 ### Image handling
 

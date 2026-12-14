@@ -124,4 +124,5 @@ class EntrypointOrderTests(SimpleTestCase):
         # A timeout is reported and startup continues, like the other steps.
         self.assertIn("||", runs[wait[0]])
         before = [line.split()[2] for line in runs[:wait[0]]]
-        self.assertEqual(before, ["tidy_rotated_logs", "collectstatic"])
+        # Static files are collected while the image is built (#1528), not here.
+        self.assertEqual(before, ["tidy_rotated_logs"])
