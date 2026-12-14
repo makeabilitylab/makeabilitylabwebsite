@@ -205,8 +205,8 @@ Both deploy workflows run a **preflight** step (`scripts/preflight_settings.py`)
 that loads the settings in a throwaway container before replacing the running
 site. A config that fails this check turns the deploy job red, with the reason
 in that run's GitHub Actions log. The log is public, so the reason names the
-setting and the kind of error but never shows a value. The same step compares the
-static files in the new image with the checkout (see
+setting and the kind of error but never shows a value. The same step checks
+that the new image has its static files (see
 [Static Files](#static-files-css-js-images)).
 
 When the preflight fails, the running container is not replaced and normally
@@ -262,7 +262,7 @@ docker-compose -f docker-compose-local-dev.yml up -d website
 The app serves these itself (#1528), so each deploy carries the files that match its code:
 
 1. The `Dockerfile` runs `collectstatic` while building the image, into `/staticfiles`. Every file is kept under its own name and under a content-hashed one, plus gzipped copies.
-2. The preflight fails the deploy unless every static file in the checkout has a byte-identical copy in that folder. It doesn't look for the reverse: a file deleted from the checkout but left in the image passes, and stays reachable under `/assets/` until an image is built without it. So a stale image is not caught if the only change was a deletion.
+2. The preflight fails the deploy if that folder has no usable manifest (`staticfiles.json`) or WhiteNoise isn't installed. It doesn't compare the files with the checkout: the image is built from the checkout one step earlier, and a failed build stops the deploy.
 3. WhiteNoise (inside Gunicorn) serves the folder at `/assets/`. Pages link to the hashed names, which browsers cache for good; a changed file gets a new name.
 
 Things to know:
@@ -270,7 +270,7 @@ Things to know:
 - **A stylesheet that references a missing file fails the build**, and with it the deploy, while the old site keeps running. The error names the stylesheet and the file. Django also rewrites `url()` inside CSS comments, so a made-up path in a comment fails the build as well.
 - **`/static/` is not ours any more.** On both servers Apache answers it from an old folder that deploys don't update. Nothing on the site should link there. It is still the fallback when an old image runs a newer checkout (`static_serving: "legacy: ..."`), so leave the alias in place.
 - **After a deploy, a tab that was already open** can request a hashed file that no longer exists and get a 404 until it is reloaded. So can another site that stored an image's hashed URL, such as a link preview, once that image changes.
-- **Disk:** the collected files add about 113 MB to each image built from a changed checkout, and the deploys don't remove old images.
+- **Disk:** the collected files add about 34 MB to each image built from a changed checkout, and the deploys don't remove old images.
 - The list of collected files is public at `/assets/staticfiles.json`.
 
 ### Static Files vs. Dynamic Requests (Apache routing)
