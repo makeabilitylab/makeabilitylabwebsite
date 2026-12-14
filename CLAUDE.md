@@ -157,10 +157,10 @@ The app serves its own CSS, JS and images. `collectstatic` runs in the `Dockerfi
 - **Never hard-code `/static/` (or `/assets/`).** Use `{% static %}` in templates and relative `url(../img/...)` in CSS. `test_static_files.py` fails on either in an `.html`, `.css` or `.js` file; Python files are not scanned.
 - **A CSS reference to a missing file fails the image build**, so the deploy stops. Django also rewrites `url()` inside CSS comments, so an example path in a comment has to exist too. In a page, a missing file just 404s (`makeabilitylab/static_storage.py`).
 - **The choice of storage in `settings.py` depends only on whether `whitenoise` is importable**, never on `DEBUG` or `DJANGO_ENV`: the image build has neither, and it must pick the same storage as the server. Without the package (an old image on a newer checkout) settings fall back to `/static/`; `/version.json` then reports `static_serving` as `legacy: ...`.
-- **The deploy preflight checks that every static file in the checkout has a byte-identical copy in the image** (not the reverse: a file deleted from the checkout but still in the image passes) and prints the manifest hash, which `/version.json` reports as `static_manifest_hash`. An in-repo app that gains a `static/` folder must be added to `STATIC_SOURCE_DIRS` in `scripts/preflight_settings.py` (a test checks).
+- **The deploy preflight checks that the image has `whitenoise` and a usable static manifest**, and prints the manifest hash, which `/version.json` reports as `static_manifest_hash`. It doesn't compare files with the checkout: a failed build already stops the deploy.
 - **Locally with `DEBUG` on**, `runserver` serves live files from the app folders, unhashed. With `DEBUG` off you get the copies frozen when the image was built; rebuild it to refresh them.
 - `settings_test.py` uses plain storage; a test that needs the real one uses `CollectedStaticMixin` in `test_static_files.py`.
-- Unhashed copies are kept on purpose: `makelab-logo.js` builds its `art_data/*.json` URLs itself, and the preflight compares against them.
+- Unhashed copies are kept on purpose: `makelab-logo.js` builds its `art_data/*.json` URLs itself.
 
 ### Image handling
 
