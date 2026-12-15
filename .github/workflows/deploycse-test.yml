@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - master
+# One deploy at a time per server, and never cancel one mid-run: a cancelled
+# deploy could stop between the migrate step and the container swap (#1317).
+concurrency:
+  group: deploy-test
+  cancel-in-progress: false
 jobs:
   deploytest:
     environment:
@@ -33,6 +38,14 @@ jobs:
       # FROM tag, so Debian security updates reach every deploy (#1460).
       - run: docker compose build --pull website
 
+      # Ensure the database is up before anything below needs it (#1317). It is
+      # normally already running and this is a no-op; after a failed deploy or
+      # a host reboot it may not be, and the migrate step would then fail every
+      # deploy, including the one meant to fix it. `db` has no dependencies, so
+      # this touches nothing else. RUNNER_TRACKING_ID="": see the last step.
+      - name: Ensure the database is running
+        run: RUNNER_TRACKING_ID="" docker compose up -d db
+
       # Preflight: load the Django settings in a throwaway container, with this
       # host's real config.ini mount, env and container user, BEFORE replacing
       # the running site. settings.py refuses to load on test/prod without a
@@ -51,6 +64,44 @@ jobs:
       - name: Preflight (settings load with this host's config)
         if: vars.SKIP_DEPLOY_PREFLIGHT != 'true'
         run: docker compose run --rm --no-deps -T website python scripts/preflight_settings.py
+
+      # Migrate as a step of its own (#1317), before the serving container is
+      # replaced: a failure fails this job with the old site still up, and the
+      # last step never runs. The containers no longer migrate on start.
+      #
+      # 1. The exit-code self-test proves that `compose run` hands back the
+      #    command's exit status on this host (some podman-compose versions
+      #    have not), so a failed migration can't read as success. It must be
+      #    exactly 42.
+      # 2. wait_for_db: the database may still be starting after the step
+      #    above. Fails the job after about 30 seconds.
+      # 3. migrate_safely: `migrate` with a 3-second lock timeout and a failure
+      #    report with no row data in it (this log is public). Exit status 75
+      #    means another session held a lock: re-run the job.
+      #
+      # Escape hatch if these steps ever misfire and block deploys: set the
+      # repository variable SKIP_DEPLOY_MIGRATE to 'true'. Safe only for a
+      # release with no new migrations: otherwise the new code serves on a
+      # schema it doesn't match (/version.json then says
+      # "migrations_applied": false). See docs/DEPLOYMENT.md.
+      - name: Check that compose run reports exit codes
+        if: vars.SKIP_DEPLOY_MIGRATE != 'true'
+        run: |
+          status=0
+          docker compose run --rm --no-deps -T website python -c "import sys; sys.exit(42)" || status=$?
+          if [ "$status" -ne 42 ]; then
+            echo "::error::compose run returned $status for a command that exits 42; refusing to trust the migrate step's exit status"
+            exit 1
+          fi
+          echo "compose run reports exit codes: pass"
+
+      - name: Wait for the database
+        if: vars.SKIP_DEPLOY_MIGRATE != 'true'
+        run: docker compose run --rm --no-deps -T website python manage.py wait_for_db --timeout 30
+
+      - name: Migrate (migrate_safely)
+        if: vars.SKIP_DEPLOY_MIGRATE != 'true'
+        run: docker compose run --rm --no-deps -T website python manage.py migrate_safely
 
       # RUNNER_TRACKING_ID="": at the end of a job the Actions runner kills every
       # process still carrying the job's RUNNER_TRACKING_ID ("Cleaning up orphan

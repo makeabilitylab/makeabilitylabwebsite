@@ -110,6 +110,11 @@ class DeployWorkflowTests(SimpleTestCase):
                 commands = [line.split("#")[0] for line in text.splitlines()]
                 ups = [line for line in commands if "docker compose up" in line]
                 self.assertTrue(ups)
+                # The one exception starts only the database before the
+                # migrate step (#1317), and must not touch the other services.
+                ups = [line for line in ups
+                       if not line.strip().endswith("docker compose up -d db")]
+                self.assertEqual(len(ups), 1, ups)
                 for line in ups:
                     self.assertIn("--force-recreate", line)
 

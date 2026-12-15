@@ -156,6 +156,10 @@ services:
       # from your shell; empty (off) by default. See docs/DEPLOYMENT.md,
       # "Environment Variables", for how to set it (#1490).
       - ML_PROJECT_INACTIVITY_PAST_ENABLED=${ML_PROJECT_INACTIVITY_PAST_ENABLED:-}
+      # Apply the committed migrations on every start (#1317). Local dev only:
+      # the servers never set it, and migrate as a step of the deploy workflow
+      # instead (manage.py migrate_safely). Set it to anything else to skip.
+      - ML_MIGRATE_ON_START=${ML_MIGRATE_ON_START:-true}
 
     ports:
       # Map container port 8000 (Django's default) to localhost:8571.
