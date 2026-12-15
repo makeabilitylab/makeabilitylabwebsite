@@ -4,25 +4,23 @@ Test-only Django settings.
 Run with:
     python manage.py test website --settings=makeabilitylab.settings_test
 
-Why this exists
+What it changes
 ---------------
-``website/migrations/`` is gitignored, so every environment (laptop, CI, the
-servers) carries its own migration history. That drift intermittently breaks a
-fresh test-DB build with ``column "..." already exists`` (see #1267 and
-CLAUDE.md). Setting ``MIGRATION_MODULES = {'website': None}`` tells Django to
-ignore the website app's migration history entirely and build its tables
-directly from the current models during test-DB setup (run_syncdb), which is
-both reproducible across environments and the durable fix for that flakiness.
+Logging goes nowhere, passwords hash fast, login throttling is off, banner
+video conversions run inline, and static files are served unhashed (each is
+explained where it is set below). The database comes from the
+``DATABASE_HOST``/``DATABASE_PORT`` environment variables when they are set
+(CI), else from the base settings.
 
-Only the *website* app is affected; third-party apps (admin, auth,
-sortedm2m, easy_thumbnails, image_cropping, ...) keep their shipped migrations.
+The test database is built by running the committed migrations, exactly as a
+server applies them (#1317). Until 2026-12 ``website/migrations/`` was
+gitignored, and this file set ``MIGRATION_MODULES = {'website': None}`` to
+build the website tables straight from the models instead (#1267); that shim
+is gone.
 """
 import os
 
 from makeabilitylab.settings import *  # noqa: F401,F403
-
-# Build website tables from models instead of replaying gitignored migrations.
-MIGRATION_MODULES = {"website": None}
 
 # Let CI point the database at its Postgres service container. Locally (inside
 # the website container) these env vars are unset, so we inherit HOST='db' from

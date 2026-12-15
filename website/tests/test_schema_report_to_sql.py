@@ -560,7 +560,7 @@ class DumpSchemaReportCommandTests(DatabaseTestCase):
             call_command('dump_schema_report', '--output', path)
             with open(path, encoding='utf-8') as f:
                 report = json.load(f)
-        self.assertEqual(set(report), {'meta', 'database', 'models', 'diff', 'migrations'})
+        self.assertEqual(set(report), {'meta', 'database', 'models', 'diff', 'migrations', 'privileges'})
         # The report of a fresh test database converts, so a rehearsal can
         # always start from this server's own report.
         converter.report_to_sql(report)

@@ -7,9 +7,9 @@ db.sqlite3
 website/__pycache__
 website/utils/__pycache__
 makeabilitylab/__pycache__
-website/migrations/
+# website/migrations/ is committed (#1317); only its bytecode is ignored.
 website/migrations_old/
-website/migrations/__pycache__
+website/migrations/__pycache__/
 *.pyc
 config.ini
 *.suo

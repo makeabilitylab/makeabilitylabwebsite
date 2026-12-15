@@ -32,6 +32,12 @@ Data Health (``website/admin/data_health/views.py``).
 ``migrations``
     ``django_migrations`` rows for all apps, per-app migration names on
     disk, and ``loader_error`` (an exception class, or None).
+``privileges``
+    Whether the role the site connects as is a superuser, and per table
+    whether it owns it (#1317): the migrations' DDL needs one or the other.
+    Booleans only, no role names
+    (:func:`~website.utils.schema_introspection.collect_privileges`). Not kept
+    in committed fixtures.
 
 Structure only: apart from ``django_migrations``, every query reads the
 PostgreSQL catalogs, never a user table, and nothing is written anywhere.
@@ -57,7 +63,11 @@ from django.db import connection, models
 from django.db.migrations.loader import MigrationLoader
 from django.db.models.fields import NOT_PROVIDED
 
-from website.utils.schema_introspection import collect_database_schema, column_drift
+from website.utils.schema_introspection import (
+    collect_database_schema,
+    collect_privileges,
+    column_drift,
+)
 
 APP_LABEL = 'website'
 
@@ -530,4 +540,5 @@ def build_schema_report(generated_at=None):
         'models': collect_model_schema(model_list),
         'diff': diff_schemas(database, model_list),
         'migrations': collect_migration_state(),
+        'privileges': collect_privileges(),
     }
