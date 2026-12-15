@@ -100,3 +100,41 @@ class MemberViewCollisionTests(DatabaseTestCase):
 
         url = reverse('website:member_by_name', kwargs={'member_name': 'jiahaoli'})
         self.assertEqual(self.client.get(url).status_code, 404)
+
+
+class LongUrlNameTests(DatabaseTestCase):
+    """url_name is built from first name (max 40) + middle initial + last name
+    (max 50) + an optional numeric suffix and is never truncated, so it can be
+    well over 50 characters. The model allows 500, matching both servers'
+    column (#1534); a database built from the models must accept such names."""
+
+    FIRST = "A" * 40
+    LAST = "B" * 50
+
+    def test_long_name_saves_and_member_pages_resolve(self):
+        first = self.make_person(self.FIRST, self.LAST, middle_name="Carol")
+        second = self.make_person(self.FIRST, self.LAST, middle_name="Carol")
+        first.refresh_from_db()
+        second.refresh_from_db()
+
+        base = (self.FIRST + self.LAST).lower()
+        self.assertEqual(first.url_name, base)  # 90 characters
+        # The namesake gets the middle-initial form, 91 characters.
+        self.assertEqual(second.url_name, self.FIRST.lower() + "c" + self.LAST.lower())
+        for person in (first, second):
+            with self.subTest(url_name=person.url_name):
+                url = reverse('website:member_by_name', kwargs={'member_name': person.url_name})
+                self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_recompute_keeps_long_url_names(self):
+        first = self.make_person(self.FIRST, self.LAST)
+        second = self.make_person(self.FIRST, self.LAST)
+        _force_shared_url_name(first, second, url_name="placeholder")
+
+        call_command('recompute_url_names')
+
+        first.refresh_from_db()
+        second.refresh_from_db()
+        base = (self.FIRST + self.LAST).lower()
+        self.assertEqual(first.url_name, base)
+        self.assertEqual(second.url_name, base + "2")

@@ -261,8 +261,9 @@ class SchemaReportDiffTests(DatabaseTestCase):
         self.assertEqual(entries[0]["model"], "varchar(50)")
 
     def test_type_and_nullability_drift_like_url_name(self):
+        # The model says varchar(500) (#1534); any other width is type drift.
         _sql(
-            "ALTER TABLE website_person ALTER COLUMN url_name TYPE varchar(500)",
+            "ALTER TABLE website_person ALTER COLUMN url_name TYPE varchar(1000)",
             "ALTER TABLE website_person ALTER COLUMN url_name DROP NOT NULL",
         )
         kinds = {e["kind"] for e in _diff(table="website_person") if e["columns"] == ["url_name"]}
