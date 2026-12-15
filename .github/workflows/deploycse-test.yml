@@ -29,6 +29,13 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+      # Record which container tools this host runs, so the log answers "which
+      # podman-compose?" without asking IT. podman-compose's behaviour on `up -d`
+      # differs between versions (see --force-recreate below). Never fails the job.
+      - name: Show container tool versions
+        run: |
+          podman --version || true
+          docker compose version || true
       # --pull: start from the newest published image for the Dockerfile's
       # FROM tag, so Debian security updates reach every deploy (#1460).
       - run: docker compose build --pull website
