@@ -94,7 +94,9 @@ def _minimal_report():
                          'opclasses': ['varchar_pattern_ops'], 'unique': False,
                          'method': 'btree', 'predicate': None, 'valid': True,
                          'descending': [False], 'nulls_first': [False], 'constraint': None,
-                         'primary': False, 'definition': 'ignored'},
+                         'primary': False,
+                         'definition': 'CREATE INDEX website_thing_title_like ON '
+                                       'public.website_thing USING btree (title varchar_pattern_ops)'},
                         {'name': 'website_thing_pkey', 'columns': ['id'], 'opclasses': [None],
                          'unique': True, 'method': 'btree', 'predicate': None, 'valid': True,
                          'descending': [False], 'nulls_first': [False],
@@ -161,8 +163,8 @@ class ConverterOutputTests(SimpleTestCase):
                     converter.report_to_fixture(report)
 
     def test_fixture_refuses_definitions_with_unexpected_characters(self):
-        """Definition text is committed verbatim, so anything outside the plain
-        charset real definitions use is refused before it reaches the repo."""
+        """Definition text is committed verbatim, so it must equal the text
+        rebuilt from the structured fields."""
         for where in ('constraints', 'indexes'):
             with self.subTest(where=where):
                 report = _minimal_report()
@@ -390,30 +392,30 @@ class FixtureFieldValidationTests(SimpleTestCase):
 
     def test_backing_index_fields_are_validated(self):
         cases = (
-            {'predicate': "email = 'someone@example.com'"},
-            {'method': 'hash'},
-            {'valid': 'yes'},
-            {'opclasses': ['varchar_pattern_ops']},
-            {'opclasses': ['anything; DROP TABLE x']},
-            {'descending': [True]},
-            {'descending': [0]},
-            {'name': 'Bad Name'},
-            {'name': 'website_thing_other'},
-            {'columns': ['count']},
-            {'columns': ['a"b']},
-            {'unique': 1},
-            {'unique': False},
-            {'primary': 1},
-            {'primary': False},
-            {'constraint': 'website_thing_count_check'},
-            {'constraint': 'website_thing_missing'},
-            {'constraint': None},
+            ({'predicate': "email = 'someone@example.com'"}, 'non-partial btree'),
+            ({'method': 'hash'}, 'non-partial btree'),
+            ({'valid': 'yes'}, 'non-partial btree'),
+            ({'opclasses': ['varchar_pattern_ops']}, 'does not match'),
+            ({'opclasses': ['anything; DROP TABLE x']}, 'operator class'),
+            ({'descending': [True]}, 'ascending'),
+            ({'descending': [0]}, 'ascending'),
+            ({'name': 'Bad Name'}, 'identifier'),
+            ({'name': 'website_thing_other'}, 'does not match'),
+            ({'columns': ['count']}, 'does not match'),
+            ({'columns': ['a"b']}, 'identifier'),
+            ({'unique': 1}, 'true or false'),
+            ({'unique': False}, 'does not match'),
+            ({'primary': 1}, 'true or false'),
+            ({'primary': False}, 'does not match'),
+            ({'constraint': 'website_thing_count_check'}, 'backs no'),
+            ({'constraint': 'website_thing_missing'}, 'backs no'),
+            ({'constraint': None}, 'backs no'),
         )
-        for change in cases:
+        for change, fragment in cases:
             with self.subTest(change=change):
                 report = _minimal_report()
                 self._table(report)['indexes'][1].update(change)
-                self.assertRefused(report)
+                self.assertRefused(report, fragment)
 
     def test_plain_index_flags_are_strict_bools(self):
         for change in ({'primary': 0}, {'primary': None}, {'unique': 'true'}, {'unique': 1}):
@@ -436,6 +438,65 @@ class FixtureFieldValidationTests(SimpleTestCase):
                 report = _minimal_report()
                 self._table(report)['constraints'].append({**good, **change})
                 self.assertRefused(report)
+
+    def test_prose_in_any_definition_is_refused(self):
+        """Only the text rebuilt from the structured fields may be committed:
+        a definition that passes a charset check but says anything else
+        (a person's name, say) is refused, for every kind of item."""
+        fk = {'name': 'website_thing_ref_fk', 'type': 'fk', 'columns': ['count'],
+              'references': {'table': 'website_ident', 'columns': ['id']},
+              'definition': 'FOREIGN KEY (count) REFERENCES website_ident(id) '
+                            'DEFERRABLE INITIALLY DEFERRED',
+              'deferrable': True, 'initially_deferred': True}
+        not_null = {'name': 'website_thing_id_not_null', 'type': 'not_null', 'columns': ['id'],
+                    'definition': 'NOT NULL id', 'deferrable': False,
+                    'initially_deferred': False, 'references': None}
+        unique = {'name': 'website_thing_title_key', 'type': 'unique', 'columns': ['title'],
+                  'definition': 'UNIQUE (title)', 'deferrable': False,
+                  'initially_deferred': False, 'references': None}
+
+        def with_extras(report):
+            self._table(report)['constraints'] += [dict(fk), dict(not_null), dict(unique)]
+            return report
+
+        # The real shapes are accepted, including a not-deferrable FK.
+        converter.report_to_fixture(with_extras(_minimal_report()))
+        report = with_extras(_minimal_report())
+        report['database']['tables'][0]['constraints'][2].update(
+            deferrable=False, initially_deferred=False,
+            definition='FOREIGN KEY (count) REFERENCES website_ident(id)')
+        converter.report_to_fixture(report)
+
+        prose = 'any prose at all e.g. Jane Doe'
+        for where, index in (('constraints', 0), ('constraints', 1), ('constraints', 2),
+                             ('constraints', 3), ('constraints', 4),
+                             ('indexes', 0), ('indexes', 1)):
+            for text in (prose, None):
+                with self.subTest(where=where, index=index, text=text):
+                    report = with_extras(_minimal_report())
+                    self._table(report)[where][index]['definition'] = text
+                    # The check is pattern-matched earlier, by report_to_sql().
+                    fragment = ('only CHECK' if (where, index) == ('constraints', 1)
+                                else 'definition does not match')
+                    self.assertRefused(report, fragment)
+        # A deferrable FK reported without its DEFERRABLE clause is refused too.
+        report = with_extras(_minimal_report())
+        report['database']['tables'][0]['constraints'][2]['definition'] = \
+            'FOREIGN KEY (count) REFERENCES website_ident(id)'
+        self.assertRefused(report, 'definition does not match')
+
+    def test_plain_index_named_like_a_constraint(self):
+        report = _minimal_report()
+        self._table(report)['indexes'][0]['name'] = 'website_thing_count_check'
+        self.assertRefused(report, 'shares its name')
+
+    def test_column_positions_are_1_to_n(self):
+        for positions in ((1, 2, 4), (1, 1, 2), (0, 1, 2), (2, 3, 4)):
+            with self.subTest(positions=positions):
+                report = _minimal_report()
+                for column, position in zip(self._table(report)['columns'], positions):
+                    column['position'] = position
+                self.assertRefused(report, 'positions')
 
     def test_identity_column_with_a_default(self):
         report = _minimal_report()

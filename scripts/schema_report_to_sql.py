@@ -315,6 +315,11 @@ def report_to_sql(report):
             # type() is int, not isinstance(): True is an int too.
             if type(column.get('position')) is not int:
                 raise ReportError(f'{tname!r}.{column.get("name")!r}: position must be an integer')
+        # Positions are a rank (schema_introspection), so exactly 1..n.
+        positions = sorted(c['position'] for c in table.get('columns') or [])
+        if positions != list(range(1, len(positions) + 1)):
+            raise ReportError(f'{tname!r}: column positions must be 1..n without gaps '
+                              f'or duplicates, got {positions!r}')
         columns = sorted(table.get('columns') or [], key=lambda c: c.get('position', 0))
         if not columns:
             raise ReportError(f'{tname}: no columns')
@@ -347,6 +352,11 @@ def report_to_sql(report):
             # A primary index always backs a constraint, so primary with no
             # constraint is refused by backing_index_check().
             if index.get('constraint') is None and index.get('primary') is False:
+                if index.get('name') in constraints_by_name:
+                    # PostgreSQL names a constraint's index after it, so this
+                    # index would have to be the constraint's own.
+                    raise ReportError(f'{table["name"]!r} index {index.get("name")!r}: '
+                                      'shares its name with a constraint but backs none')
                 out.append(index_sql(table['name'], index))
             else:
                 backing_index_check(table['name'], index, constraints_by_name)
@@ -406,23 +416,61 @@ def report_to_fixture(report):
     }
 
 
-# Characters a constraint or index definition may contain in a committed
-# fixture. report_to_sql() rebuilds SQL from structured fields and never from
-# ``definition``, so this guards only what gets committed to the public repo:
-# a tampered or unusual report cannot smuggle arbitrary text into a fixture.
-DEFINITION_RE = re.compile(r'[A-Za-z0-9_ (),.=<>]+')
+def expected_definition(table, item, is_index):
+    """Return the ``definition`` text PostgreSQL reports for ``item`` (a
+    constraint, or an index when ``is_index``), rebuilt from its structured
+    fields, which report_to_sql() has already validated.
+
+    ``definition`` is committed to the public repo verbatim, so it must equal
+    this string exactly: a tampered or unusual report cannot put free text in
+    a fixture. The formats are pg_get_constraintdef() and pg_get_indexdef()
+    as they appear in the reports. Those functions quote a reserved word
+    (``"order"``); no report so far has one, so such a name is refused here
+    until the format is extended, with a test.
+
+    Example::
+
+        >>> con = {'type': 'unique', 'columns': ['a', 'b'], 'deferrable': False}
+        >>> expected_definition('website_thing', con, False)
+        'UNIQUE (a, b)'
+    """
+    cols = ', '.join(item['columns'])
+    if is_index:
+        items = ', '.join(col + (f' {op}' if op else '')
+                          for col, op in zip(item['columns'], item['opclasses']))
+        unique = 'UNIQUE ' if item['unique'] else ''
+        return f'CREATE {unique}INDEX {item["name"]} ON public.{table} USING btree ({items})'
+    kind = item['type']
+    if kind == 'primary_key':
+        text = f'PRIMARY KEY ({cols})'
+    elif kind == 'unique':
+        text = f'UNIQUE ({cols})'
+    elif kind == 'fk':
+        ref = item['references']
+        text = f'FOREIGN KEY ({cols}) REFERENCES {ref["table"]}({", ".join(ref["columns"])})'
+    elif kind == 'check':
+        text = f'CHECK (({item["columns"][0]} >= 0))'
+    elif kind == 'not_null':
+        text = f'NOT NULL {cols}'
+    else:
+        raise ReportError(f'{table!r} {item.get("name")!r}: unsupported constraint type {kind!r}')
+    if item['deferrable']:
+        text += ' DEFERRABLE INITIALLY DEFERRED' if item['initially_deferred'] else ' DEFERRABLE'
+    return text
 
 
 def _check_definitions(report):
-    """Refuse a report whose constraint or index ``definition`` text holds
-    anything outside :data:`DEFINITION_RE`."""
+    """Refuse a report whose constraint or index ``definition`` differs from
+    the text :func:`expected_definition` rebuilds from its structured fields.
+    Call it only after report_to_sql() has validated those fields."""
     for table in report['database']['tables']:
-        for item in list(table['constraints']) + list(table['indexes']):
-            text = item.get('definition')
-            if not isinstance(text, str) or not DEFINITION_RE.fullmatch(text):
-                raise ReportError(
-                    f'{table.get("name")!r} {item.get("name")!r}: definition has '
-                    'characters a fixture may not commit')
+        tname = table['name']
+        for items, is_index in ((table['constraints'], False), (table['indexes'], True)):
+            for item in items:
+                if item.get('definition') != expected_definition(tname, item, is_index):
+                    raise ReportError(
+                        f'{tname!r} {item.get("name")!r}: definition does not match its '
+                        'structured fields, so a fixture may not commit it')
 
 
 def _pick(obj, kind):
