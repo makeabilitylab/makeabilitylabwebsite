@@ -103,18 +103,22 @@ build (the `/logs/buildlog.txt` URL this section used to point at now 404s — s
 curl -s https://makeabilitylab-test.cs.washington.edu/version.json | python3 -m json.tool
 ```
 
+- `git_sha` is the commit the running container was started from. On the servers it
+  is the full 40-character SHA, passed in by the deploy workflow as `ML_GIT_SHA` and
+  exported by the entrypoint (#1459); elsewhere it is the short SHA, so compare by
+  prefix. Because the environment is fixed when the container is created, an old
+  container that restarts on a newer checkout still reports its own deploy's SHA.
 - `version` shows which checkout the running process loaded. The code is bind-mounted,
   so an old image that restarts after the checkout changed shows the new version too.
 - `static_manifest_hash` shows which static files are live. It comes from inside the
   image and should equal the hash on the `PREFLIGHT OK` line of that deploy's log.
 
-If a CSS, JS or image file changed, a matching hash also proves that the new image is
-running. **If none changed, it doesn't:** the hash is the same in the old image. Nothing
-in `/version.json` tells the two apart then, so check something the change itself
-affects. `static_serving` should read `"app"`; `"legacy: ..."` means
-an old image is running the new checkout. `git_sha` currently reads `unknown` on the
-servers (#1459), and **`built_at` proves nothing**: it has read fresh while the host
-served stale code. The build log is the workflow run's log
+`git_sha` equal to the commit you pushed proves the running container was created
+by that deploy. If a CSS, JS or image file changed, a matching `static_manifest_hash`
+also proves that the new image is running. `static_serving` should read `"app"`; `"legacy: ..."` means an old image is
+running the new checkout. **`built_at` proves nothing**: it is the container's start
+time, and it has read fresh while the host served stale code. The build log is the
+workflow run's log
 in the repository's GitHub Actions tab (`gh run list --workflow=deploycse-test.yml`).
 
 ### Rolling Back
@@ -523,7 +527,10 @@ nullability, default, identity, collation), constraints with their definitions,
 indexes with their definitions, the names of sequences and views, the diff,
 every app's `django_migrations` rows and the migration names on disk. Versions
 are under `meta`, so two servers' files can be compared with any JSON diff tool
-outside that key.
+outside that key. `meta` holds the server's exact PostgreSQL build, so **never
+attach a raw download anywhere public**: turn it into a fixture first
+(`python3 -I scripts/schema_report_to_sql.py fixture <file>`), which strips
+`meta` and the timestamps.
 
 What the diff does **not** compare (the raw definitions are in the download):
 a foreign key's `ON DELETE` action, deferrability and `NOT VALID` state, and
@@ -545,6 +552,40 @@ without building it.
 It contains **no row data**, but column defaults, check definitions and index
 predicates are SQL and can contain literal values. **Read the file before
 attaching it anywhere public**, such as a GitHub issue.
+
+### Rehearsing against a server's schema (#1317)
+
+A downloaded report is enough to rebuild that server's schema, without any row
+data, in a throwaway database, so a migration can be tried on a faithful
+replica before it ships:
+
+```bash
+# 1. Turn the download into a fixture that is safe to commit: structure and
+#    migration names only. meta (which describes the server) is dropped and
+#    timestamps are nulled. -I: the download is untrusted.
+python3 -I scripts/schema_report_to_sql.py fixture ~/Downloads/schema-report-test-2026-12-05.json \
+  > website/tests/fixtures/schema/test-2026-12-05.json
+
+# 2. Build the replica and check it is faithful (the replica's own report must
+#    match the fixture). Needs Django and a Postgres superuser via PG* variables.
+PGHOST=localhost PGUSER=admin PGPASSWORD=password PGDATABASE=makeability \
+  python scripts/rehearse_schema.py website/tests/fixtures/schema/test-2026-12-05.json
+
+# 3. Rehearse a deploy step on it (after the same faithfulness check), and print
+#    the diff from the models afterwards.
+... python scripts/rehearse_schema.py website/tests/fixtures/schema/test-2026-12-05.json \
+  --run "migrate --noinput"
+```
+
+`schema_report_to_sql.py` never pastes text from the report into SQL. It
+rebuilds tables, constraints and indexes from the report's structured fields,
+accepts only allowlisted types and defaults, and refuses anything else (views,
+partial indexes, generated columns, ...) with a message naming the table.
+`rehearse_schema.py` also loads the replica as a non-superuser role, in a
+database named `schema_rehearsal_<random>` that it drops at the end. It never
+touches the `makeability` database. Before any `--run` step it checks that the
+replica matches the fixture, and stops if it doesn't. The CI `test` job
+round-trips every committed fixture on each push and PR.
 
 The startup command `add_missing_model_columns` shares the report's column
 comparison and logs type and nullability drift to `debug.log`; when it only

@@ -89,6 +89,27 @@ jobs:
             coverage report --format=markdown
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Round-trip every committed schema fixture (#1317)
+        # Rebuild each server schema fixture (website/tests/fixtures/schema/,
+        # made from the admin Schema report) in a throwaway database owned by
+        # a non-superuser role, and require the replica's own report to match
+        # the fixture. That is what makes a migration rehearsal on the replica
+        # evidence about the real server. See docs/DEPLOYMENT.md.
+        env:
+          PGHOST: localhost
+          PGPORT: 5432
+          PGUSER: admin
+          PGPASSWORD: password
+          PGDATABASE: makeability
+        run: |
+          status=0
+          for fixture in website/tests/fixtures/schema/*.json; do
+            echo "::group::$fixture"
+            python scripts/rehearse_schema.py "$fixture" || status=1
+            echo "::endgroup::"
+          done
+          exit $status
+
       # Django's deployment checklist (`check --deploy`), run with DJANGO_ENV=PROD
       # so it evaluates the settings the production server actually gets (secure
       # cookies, DEBUG off, ...). Report-only: `continue-on-error` keeps a

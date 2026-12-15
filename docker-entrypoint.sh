@@ -60,17 +60,34 @@ python manage.py tidy_rotated_logs
 # build-info.json that website/views/version.py reads. Falls back to "unknown"
 # if git isn't available (the view also tolerates a missing file).
 #
-# On the servers /code is a bind-mount whose .git is owned by apache:makelab
-# while this script runs as root, so git's "dubious ownership" guard would
-# otherwise refuse to run -- mark /code safe first (-c is process-local, no
-# global config side effects). git is installed in the Dockerfile.
+# On the servers /code is a bind-mount of the runner's checkout, owned by
+# another user, so git's "dubious ownership" guard would otherwise refuse to
+# run -- mark /code safe first (-c is process-local, no global config side
+# effects). git is installed in the Dockerfile.
 echo "****************** STEP -1/5: docker-entrypoint.sh ************************"
 echo "-1. Writing build-info.json (git sha + build timestamp) for /version/"
 echo "******************************************"
 GIT_SHA=$(git -c safe.directory=/code -C /code rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILT_AT=$(date --iso-8601=seconds 2>/dev/null || echo "unknown")
-printf '{"git_sha": "%s", "built_at": "%s"}\n' "$GIT_SHA" "$BUILT_AT" > build-info.json
-cat build-info.json
+# Export both so every Gunicorn worker reads the same values from its
+# environment (#1459). On the servers the container user cannot write /code, so
+# the build-info.json below fails there; the exported variables are what
+# /version.json reports. The deploy workflows pass ML_GIT_SHA (the full commit
+# SHA from GitHub Actions); otherwise use the short SHA computed above.
+export ML_GIT_SHA="${ML_GIT_SHA:-$GIT_SHA}"
+export ML_BUILT_AT="$BUILT_AT"
+echo "git_sha=$ML_GIT_SHA built_at=$ML_BUILT_AT"
+# Record the same SHA /version.json reports, but only a hex SHA or "unknown",
+# so a stray value can never break the JSON. (A [[ =~ ]] test, not grep: grep
+# would accept a multi-line value whose first line matches.)
+BUILD_INFO_SHA="$ML_GIT_SHA"
+if ! [[ "$BUILD_INFO_SHA" =~ ^([0-9a-f]{7,40}|unknown)$ ]]; then
+  BUILD_INFO_SHA="unknown"
+fi
+# 2>/dev/null comes first so the shell's own "Permission denied" for the
+# redirect is quiet too.
+printf '{"git_sha": "%s", "built_at": "%s"}\n' "$BUILD_INFO_SHA" "$BUILT_AT" 2>/dev/null > build-info.json \
+  || echo "Could not write build-info.json (read-only checkout); using ML_GIT_SHA/ML_BUILT_AT instead"
 
 # Static files are not collected here: the Dockerfile does it while building the
 # image (#1528).

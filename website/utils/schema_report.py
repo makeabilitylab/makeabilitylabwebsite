@@ -66,7 +66,7 @@ FORMAT_VERSION = 1
 
 META_KEYS = (
     'format_version', 'generated_at', 'django_env', 'website_version',
-    'git_sha', 'django_version', 'postgres_version',
+    'git_sha', 'django_version', 'postgres_version', 'postgres_server_version',
 )
 
 # Order of the diff groups on the page.
@@ -501,6 +501,12 @@ def _meta(generated_at):
     from website.views.version import _read_build_info  # deferred: views import a lot
 
     version = connection.pg_version  # e.g. 160004; no query, read off the connection
+    with connection.cursor() as cursor:
+        # The full version string, including the build. Superuser-only page;
+        # meta never goes into committed fixtures (schema_report_to_sql.py
+        # fixture mode drops it).
+        cursor.execute("SELECT current_setting('server_version')")
+        server_version = cursor.fetchone()[0]
     return {
         'format_version': FORMAT_VERSION,
         'generated_at': generated_at.isoformat(timespec='seconds'),
@@ -509,6 +515,7 @@ def _meta(generated_at):
         'git_sha': _read_build_info()['git_sha'],
         'django_version': django.get_version(),
         'postgres_version': f'{version // 10000}.{version % 10000}',
+        'postgres_server_version': server_version,
     }
 
 
