@@ -100,6 +100,14 @@ def ident_list(names, where):
     return ', '.join(ident(n, where) for n in names)
 
 
+def _check_bools(item, keys, where):
+    """Refuse unless each of ``keys`` in ``item`` is a real bool (not 0, 1 or
+    a string), since a fixture commits these values verbatim."""
+    for key in keys:
+        if not isinstance(item.get(key), bool):
+            raise ReportError(f'{where}: {key} must be true or false, got {item.get(key)!r}')
+
+
 def column_sql(table, column, sequences):
     """Return the column definition for CREATE TABLE, and the sequence its
     default draws from (or None)."""
@@ -108,7 +116,7 @@ def column_sql(table, column, sequences):
     col_type = column.get('type')
     if not isinstance(col_type, str) or not TYPE_RE.fullmatch(col_type):
         raise ReportError(f'{where}: column type not in the allowlist: {col_type!r}')
-    if column.get('generated') or column.get('collation'):
+    if column.get('generated') is not None or column.get('collation') is not None:
         raise ReportError(f'{where}: generated columns and collations are not supported')
 
     parts = [name, col_type]
@@ -117,6 +125,9 @@ def column_sql(table, column, sequences):
     if identity is not None:
         if identity not in IDENTITY_KINDS:
             raise ReportError(f'{where}: unknown identity kind {identity!r}')
+        if default is not None:
+            # PostgreSQL never reports one; it would be committed unchecked.
+            raise ReportError(f'{where}: an identity column cannot have a default')
         parts.append(f'GENERATED {IDENTITY_KINDS[identity]} AS IDENTITY')
     elif default is not None:
         match = NEXTVAL_RE.fullmatch(default) if isinstance(default, str) else None
@@ -144,6 +155,9 @@ def constraint_sql(table, con, table_names):
     name = ident(con.get('name'), where)
     kind = con.get('type')
     cols = con.get('columns')
+    _check_bools(con, ('deferrable', 'initially_deferred'), where)
+    if kind != 'fk' and con.get('references') is not None:
+        raise ReportError(f'{where}: only a foreign key may have references')
     if kind == 'primary_key':
         body = f'PRIMARY KEY ({ident_list(cols, where)})'
     elif kind == 'unique':
@@ -165,15 +179,30 @@ def constraint_sql(table, con, table_names):
         raise ReportError(f'{where}: unsupported constraint type {kind!r}')
 
     deferrable, deferred = con.get('deferrable'), con.get('initially_deferred')
-    if deferrable is True:
-        body += ' DEFERRABLE INITIALLY DEFERRED' if deferred is True else ' DEFERRABLE'
-    elif deferrable is not False or deferred is not False:
+    if deferrable:
+        body += ' DEFERRABLE INITIALLY DEFERRED' if deferred else ' DEFERRABLE'
+    elif deferred:
         raise ReportError(f'{where}: bad deferrable flags')
     return f'ALTER TABLE {ident(table, where)} ADD CONSTRAINT {name} {body};'
 
 
-def index_sql(table, index):
-    """Return ``CREATE INDEX`` for one index that backs no constraint."""
+def not_null_check(table, con):
+    """Validate a ``not_null`` constraint (PostgreSQL 18+). No SQL is made for
+    it, since the column's NOT NULL already says it, but the fixture commits
+    it, so every field is checked as for the other kinds."""
+    where = f'{table!r} constraint {con.get("name")!r}'
+    ident(con.get('name'), where)
+    ident_list(con.get('columns'), where)
+    _check_bools(con, ('deferrable', 'initially_deferred'), where)
+    if con.get('deferrable') or con.get('initially_deferred'):
+        raise ReportError(f'{where}: bad deferrable flags')
+    if con.get('references') is not None:
+        raise ReportError(f'{where}: only a foreign key may have references')
+
+
+def index_check(table, index):
+    """Validate the fields every index shares, whether or not it backs a
+    constraint, and return its quoted name and column items for SQL."""
     where = f'{table!r} index {index.get("name")!r}'
     name = ident(index.get('name'), where)
     cols = index.get('columns')
@@ -184,20 +213,47 @@ def index_sql(table, index):
     if index.get('method') != 'btree' or index.get('predicate') is not None \
             or index.get('valid') is not True:
         raise ReportError(f'{where}: only valid, non-partial btree indexes are supported')
-    if any(index.get(k) != [False] * len(cols) for k in ('descending', 'nulls_first')):
+    if any(not isinstance(index.get(k), list) or index.get(k) != [False] * len(cols)
+           or not all(v is False for v in index.get(k)) for k in ('descending', 'nulls_first')):
         raise ReportError(f'{where}: only ascending, NULLS LAST indexes are supported')
+    _check_bools(index, ('unique', 'primary', 'valid'), where)
+    if index.get('constraint') is not None:
+        ident(index.get('constraint'), where)
     items = []
     for col, opclass in zip(cols, opclasses):
         if opclass not in OPCLASSES:
             raise ReportError(f'{where}: operator class not in the allowlist: {opclass!r}')
         items.append(ident(col, where) + (f' {opclass}' if opclass else ''))
-    unique = 'UNIQUE ' if index.get('unique') is True else ''
-    return f'CREATE {unique}INDEX {name} ON {ident(table, where)} USING btree ({", ".join(items)});'
+    return name, items
+
+
+def index_sql(table, index):
+    """Return ``CREATE INDEX`` for one index that backs no constraint."""
+    name, items = index_check(table, index)
+    unique = 'UNIQUE ' if index['unique'] else ''
+    return f'CREATE {unique}INDEX {name} ON {ident(table, table)} USING btree ({", ".join(items)});'
+
+
+def backing_index_check(table, index, constraints):
+    """Validate an index that backs a primary key or unique constraint. No SQL
+    is made for it (ADD CONSTRAINT creates it), so check that it is exactly
+    what that ADD CONSTRAINT would create: same name and columns, unique,
+    default operator classes, and ``primary`` only for a primary key."""
+    index_check(table, index)
+    where = f'{table!r} index {index.get("name")!r}'
+    con = constraints.get(index['constraint'])
+    if con is None or con.get('type') not in ('primary_key', 'unique'):
+        raise ReportError(f'{where}: backs no primary key or unique constraint on this table')
+    if index['name'] != index['constraint'] or index['columns'] != con.get('columns') \
+            or index['unique'] is not True or index['primary'] != (con['type'] == 'primary_key') \
+            or any(op is not None for op in index['opclasses']):
+        raise ReportError(f'{where}: does not match the constraint it backs')
 
 
 def check_version(report):
     version = (report.get('meta') or {}).get('format_version', report.get('format_version'))
-    if version not in SUPPORTED_FORMAT_VERSIONS:
+    # type() is int, not isinstance(): True == 1 would pass otherwise.
+    if type(version) is not int or version not in SUPPORTED_FORMAT_VERSIONS:
         raise ReportError(f'unsupported report format_version {version!r} '
                           f'(this script reads {sorted(SUPPORTED_FORMAT_VERSIONS)})')
 
@@ -218,9 +274,15 @@ def report_to_sql(report):
     for key in ('views', 'materialized_views', 'schemas'):
         if other.get(key):
             raise ReportError(f'the report lists {key}, which this script does not rebuild')
+        if not isinstance(other.get(key, []), list):
+            raise ReportError(f'database.other.{key} must be a list')
+    if not isinstance(other.get('sequences', []), list):
+        raise ReportError('database.other.sequences must be a list')
     tables = database.get('tables') or []
     table_names = {t.get('name') for t in tables}
     sequences = set(other.get('sequences') or [])
+    for seq in sequences:
+        ident(seq, 'sequence')
 
     # An identity column creates its own sequence, named <table>_<column>_seq
     # (a sequence that kept an old name after a table rename, or a name
@@ -249,6 +311,10 @@ def report_to_sql(report):
     for table in tables:
         tname = table.get('name')
         ident(tname, 'table')
+        for column in table.get('columns') or []:
+            # type() is int, not isinstance(): True is an int too.
+            if type(column.get('position')) is not int:
+                raise ReportError(f'{tname!r}.{column.get("name")!r}: position must be an integer')
         columns = sorted(table.get('columns') or [], key=lambda c: c.get('position', 0))
         if not columns:
             raise ReportError(f'{tname}: no columns')
@@ -268,6 +334,7 @@ def report_to_sql(report):
     for table in tables:
         for con in table.get('constraints') or []:
             if con.get('type') == 'not_null':  # PostgreSQL 18+; the column says it already
+                not_null_check(table['name'], con)
                 continue
             constraints.append(
                 (order.get(con.get('type'), 9), table['name'], con.get('name') or '', con))
@@ -275,9 +342,14 @@ def report_to_sql(report):
         out.append(constraint_sql(tname, con, table_names))
 
     for table in tables:
+        constraints_by_name = {c.get('name'): c for c in table.get('constraints') or []}
         for index in table.get('indexes') or []:
-            if index.get('constraint') is None and not index.get('primary'):
+            # A primary index always backs a constraint, so primary with no
+            # constraint is refused by backing_index_check().
+            if index.get('constraint') is None and index.get('primary') is False:
                 out.append(index_sql(table['name'], index))
+            else:
+                backing_index_check(table['name'], index, constraints_by_name)
 
     for row in (report.get('migrations') or {}).get('recorded') or []:
         app, name, applied = row.get('app'), row.get('name'), row.get('applied')
@@ -367,8 +439,14 @@ def main(argv=None):
     parser.add_argument('mode', choices=('sql', 'fixture'))
     parser.add_argument('report', help='a schema report JSON file (or a fixture made from one)')
     args = parser.parse_args(argv)
-    with open(args.report, encoding='utf-8') as f:
-        report = json.load(f)
+    try:
+        with open(args.report, encoding='utf-8') as f:
+            report = json.load(f)
+    except ValueError as exc:  # json.JSONDecodeError, or text that is not UTF-8
+        # A truncated download or a login page saved as .json is bad input.
+        print(f'schema_report_to_sql: refused: not JSON: {type(exc).__name__}: {exc}',
+              file=sys.stderr)
+        return 2
     try:
         if args.mode == 'sql':
             sys.stdout.write(report_to_sql(report))

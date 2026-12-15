@@ -38,6 +38,22 @@ def _load_converter():
 converter = _load_converter()
 
 
+# The keys a committed fixture may carry, per object: pinned here rather than
+# read from the converter, so a key added there must be added here too.
+FIXTURE_KEYS = {
+    'database': ('other', 'tables'),
+    'other': ('materialized_views', 'schemas', 'sequences', 'views'),
+    'table': ('columns', 'constraints', 'indexes', 'name'),
+    'column': ('collation', 'default', 'generated', 'identity', 'name', 'nullable',
+               'position', 'type'),
+    'constraint': ('columns', 'deferrable', 'definition', 'initially_deferred', 'name',
+                   'references', 'type'),
+    'references': ('columns', 'table'),
+    'index': ('columns', 'constraint', 'definition', 'descending', 'method', 'name',
+              'nulls_first', 'opclasses', 'predicate', 'primary', 'unique', 'valid'),
+}
+
+
 def _fixtures():
     return sorted(
         os.path.join(FIXTURE_DIR, name) for name in os.listdir(FIXTURE_DIR)
@@ -79,6 +95,12 @@ def _minimal_report():
                          'method': 'btree', 'predicate': None, 'valid': True,
                          'descending': [False], 'nulls_first': [False], 'constraint': None,
                          'primary': False, 'definition': 'ignored'},
+                        {'name': 'website_thing_pkey', 'columns': ['id'], 'opclasses': [None],
+                         'unique': True, 'method': 'btree', 'predicate': None, 'valid': True,
+                         'descending': [False], 'nulls_first': [False],
+                         'constraint': 'website_thing_pkey', 'primary': True,
+                         'definition': 'CREATE UNIQUE INDEX website_thing_pkey ON '
+                                       'public.website_thing USING btree (id)'},
                     ],
                 },
                 {
@@ -160,6 +182,11 @@ class ConverterOutputTests(SimpleTestCase):
         # A fixture converts too, with a fixed timestamp for the stripped rows.
         self.assertIn(converter.STRIPPED_APPLIED, converter.report_to_sql(fixture))
 
+    def test_fixture_key_allowlist_is_pinned(self):
+        """A key added to the converter's allowlist reaches the public repo,
+        so adding one must change this test too."""
+        self.assertEqual(converter.FIXTURE_KEYS, FIXTURE_KEYS)
+
     def test_committed_fixtures_convert_and_carry_no_meta(self):
         """Committed fixtures must be stripped: the repo is public, and meta
         describes the server. Every object carries exactly the allowlisted keys."""
@@ -172,7 +199,7 @@ class ConverterOutputTests(SimpleTestCase):
                 self.assertEqual(set(fixture['migrations']), {'recorded'})
                 for row in fixture['migrations']['recorded']:
                     self.assertEqual(row, {'app': row['app'], 'name': row['name'], 'applied': None})
-                keys = converter.FIXTURE_KEYS
+                keys = FIXTURE_KEYS
                 database = fixture['database']
                 self.assertEqual(set(database), set(keys['database']))
                 self.assertEqual(set(database['other']), set(keys['other']))
@@ -327,6 +354,142 @@ class ConverterRefusalTests(SimpleTestCase):
         self.assertEqual(code, 2)
         self.assertIn('refused', stderr.getvalue())
 
+    def test_cli_exits_2_on_malformed_json(self):
+        """A truncated download or a saved login page is bad input, not a crash."""
+        for text in ('{"database": ', '<html>login</html>'):
+            with self.subTest(text=text):
+                with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
+                    f.write(text)
+                try:
+                    stderr = io.StringIO()
+                    with contextlib.redirect_stderr(stderr):
+                        code = converter.main(['fixture', f.name])
+                finally:
+                    os.remove(f.name)
+                self.assertEqual(code, 2)
+                self.assertIn('refused', stderr.getvalue())
+
+
+class FixtureFieldValidationTests(SimpleTestCase):
+    """report_to_fixture() commits the database section verbatim, so every
+    field must be validated, including those report_to_sql() makes no SQL
+    from (backing indexes, not_null constraints, an identity column's
+    default, a non-FK constraint's references)."""
+
+    def assertRefused(self, report, fragment=''):
+        with self.assertRaises(converter.ReportError) as ctx:
+            converter.report_to_fixture(report)
+        self.assertIn(fragment, str(ctx.exception))
+
+    def _table(self, report):
+        return report['database']['tables'][0]
+
+    def test_minimal_report_makes_a_fixture(self):
+        fixture = converter.report_to_fixture(_minimal_report())
+        self.assertEqual(converter.report_to_fixture(fixture), fixture)
+
+    def test_backing_index_fields_are_validated(self):
+        cases = (
+            {'predicate': "email = 'someone@example.com'"},
+            {'method': 'hash'},
+            {'valid': 'yes'},
+            {'opclasses': ['varchar_pattern_ops']},
+            {'opclasses': ['anything; DROP TABLE x']},
+            {'descending': [True]},
+            {'descending': [0]},
+            {'name': 'Bad Name'},
+            {'name': 'website_thing_other'},
+            {'columns': ['count']},
+            {'columns': ['a"b']},
+            {'unique': 1},
+            {'unique': False},
+            {'primary': 1},
+            {'primary': False},
+            {'constraint': 'website_thing_count_check'},
+            {'constraint': 'website_thing_missing'},
+            {'constraint': None},
+        )
+        for change in cases:
+            with self.subTest(change=change):
+                report = _minimal_report()
+                self._table(report)['indexes'][1].update(change)
+                self.assertRefused(report)
+
+    def test_plain_index_flags_are_strict_bools(self):
+        for change in ({'primary': 0}, {'primary': None}, {'unique': 'true'}, {'unique': 1}):
+            with self.subTest(change=change):
+                report = _minimal_report()
+                self._table(report)['indexes'][0].update(change)
+                self.assertRefused(report, 'true or false')
+
+    def test_not_null_constraint_fields_are_validated(self):
+        good = {'name': 'website_thing_id_not_null', 'type': 'not_null', 'columns': ['id'],
+                'definition': 'NOT NULL id', 'deferrable': False,
+                'initially_deferred': False, 'references': None}
+        report = _minimal_report()
+        self._table(report)['constraints'].append(dict(good))
+        converter.report_to_fixture(report)  # the valid shape is accepted
+        for change in ({'name': 'Bad Name'}, {'columns': ['a b']}, {'columns': []},
+                       {'deferrable': 0}, {'deferrable': True}, {'initially_deferred': 'no'},
+                       {'references': {'table': 'website_thing', 'columns': ['id']}}):
+            with self.subTest(change=change):
+                report = _minimal_report()
+                self._table(report)['constraints'].append({**good, **change})
+                self.assertRefused(report)
+
+    def test_identity_column_with_a_default(self):
+        report = _minimal_report()
+        report['database']['tables'][1]['columns'][0]['default'] = "'someone@example.com'"
+        self.assertRefused(report, 'identity')
+
+    def test_references_on_a_non_fk_constraint(self):
+        for index in (0, 1):  # the primary key and the check
+            with self.subTest(index=index):
+                report = _minimal_report()
+                self._table(report)['constraints'][index]['references'] = {
+                    'table': 'website_thing', 'columns': ['id']}
+                self.assertRefused(report, 'references')
+
+    def test_constraint_flags_are_strict_bools(self):
+        for change in ({'deferrable': 0}, {'deferrable': 'false'}, {'initially_deferred': None},
+                       {'deferrable': True, 'initially_deferred': 'yes'}):
+            with self.subTest(change=change):
+                report = _minimal_report()
+                self._table(report)['constraints'][0].update(change)
+                self.assertRefused(report, 'true or false')
+
+    def test_column_position_must_be_an_int(self):
+        for position in ('1', True, 1.0, None):
+            with self.subTest(position=position):
+                report = _minimal_report()
+                self._table(report)['columns'][0]['position'] = position
+                self.assertRefused(report, 'position')
+
+    def test_generated_and_collation_must_be_none(self):
+        for key, value in (('generated', ''), ('collation', 0), ('collation', 'C')):
+            with self.subTest(key=key, value=value):
+                report = _minimal_report()
+                self._table(report)['columns'][2][key] = value
+                self.assertRefused(report, 'generated')
+
+    def test_sequences_must_be_a_list_of_identifiers(self):
+        for sequences in ({'website_thing_id_seq': 'someone@example.com'},
+                          ['website_thing_id_seq', 'website_ident_id_seq', 'Bad Seq']):
+            with self.subTest(sequences=sequences):
+                report = _minimal_report()
+                report['database']['other']['sequences'] = sequences
+                self.assertRefused(report)
+
+    def test_other_lists_must_be_lists(self):
+        report = _minimal_report()
+        report['database']['other']['views'] = {}
+        self.assertRefused(report, 'views')
+
+    def test_format_version_true_is_not_1(self):
+        report = _minimal_report()
+        report['meta']['format_version'] = True
+        self.assertRefused(report, 'format_version')
+
 
 class DumpSchemaReportCommandTests(DatabaseTestCase):
 
@@ -356,6 +519,18 @@ class RoundTripComparisonTests(SimpleTestCase):
     each makes it report a problem."""
 
     rehearsal = _load_rehearsal()
+
+    def test_malformed_json_exits_2(self):
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
+            f.write('{"database": ')
+        try:
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                code = self.rehearsal.main([f.name])
+        finally:
+            os.remove(f.name)
+        self.assertEqual(code, 2)
+        self.assertIn('refused', stderr.getvalue())
 
     def test_identical_reports_match(self):
         self.assertEqual(self.rehearsal.compare_round_trip(_minimal_report(), _minimal_report()), [])

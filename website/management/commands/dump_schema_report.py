@@ -32,7 +32,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--indent', type=int, default=1,
-                            help='JSON indent (default 1; 0 for one line per value).')
+                            help='JSON indent (default 1; 0 for compact JSON on a single line).')
         parser.add_argument('--output', help='write the JSON to this file instead of stdout')
 
     def handle(self, *args, **options):

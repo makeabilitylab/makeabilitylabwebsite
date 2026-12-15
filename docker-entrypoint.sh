@@ -77,9 +77,16 @@ BUILT_AT=$(date --iso-8601=seconds 2>/dev/null || echo "unknown")
 export ML_GIT_SHA="${ML_GIT_SHA:-$GIT_SHA}"
 export ML_BUILT_AT="$BUILT_AT"
 echo "git_sha=$ML_GIT_SHA built_at=$ML_BUILT_AT"
+# Record the same SHA /version.json reports, but only a hex SHA or "unknown",
+# so a stray value can never break the JSON. (A [[ =~ ]] test, not grep: grep
+# would accept a multi-line value whose first line matches.)
+BUILD_INFO_SHA="$ML_GIT_SHA"
+if ! [[ "$BUILD_INFO_SHA" =~ ^([0-9a-f]{7,40}|unknown)$ ]]; then
+  BUILD_INFO_SHA="unknown"
+fi
 # 2>/dev/null comes first so the shell's own "Permission denied" for the
 # redirect is quiet too.
-printf '{"git_sha": "%s", "built_at": "%s"}\n' "$GIT_SHA" "$BUILT_AT" 2>/dev/null > build-info.json \
+printf '{"git_sha": "%s", "built_at": "%s"}\n' "$BUILD_INFO_SHA" "$BUILT_AT" 2>/dev/null > build-info.json \
   || echo "Could not write build-info.json (read-only checkout); using ML_GIT_SHA/ML_BUILT_AT instead"
 
 # Static files are not collected here: the Dockerfile does it while building the

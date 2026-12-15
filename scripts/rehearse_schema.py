@@ -176,8 +176,12 @@ def main(argv=None):
     parser.add_argument('--keep', action='store_true', help='leave the database and role behind')
     args = parser.parse_args(argv)
 
-    with open(args.fixture, encoding='utf-8') as f:
-        fixture = json.load(f)
+    try:
+        with open(args.fixture, encoding='utf-8') as f:
+            fixture = json.load(f)
+    except ValueError as exc:  # json.JSONDecodeError, or text that is not UTF-8
+        print(f'refused: not JSON: {type(exc).__name__}: {exc}', file=sys.stderr)
+        return 2
     try:
         replica_sql = schema_report_to_sql.report_to_sql(fixture)
     except (schema_report_to_sql.ReportError, AttributeError, TypeError, KeyError) as exc:
@@ -194,7 +198,8 @@ def main(argv=None):
         env = django_env(password)
         print(f'Loaded the replica of {args.fixture} into {DB_NAME}.')
 
-        problems = compare_round_trip(fixture, dump_report(env))
+        replica_report = dump_report(env)
+        problems = compare_round_trip(fixture, replica_report)
         for problem in problems:
             print(f'MISMATCH: {problem}', file=sys.stderr)
         if problems:
@@ -209,7 +214,9 @@ def main(argv=None):
             print(f'FAILED: step exited {exc.returncode}', file=sys.stderr)
             return 1
 
-        summary = diff_summary(dump_report(env)['diff'])
+        # With no steps run, the replica is unchanged: reuse the first dump.
+        after = dump_report(env) if args.run else replica_report
+        summary = diff_summary(after['diff'])
         label = 'after the run' if args.run else 'as loaded'
         print(f'Diff from the models {label}: {len(summary)} entries')
         for table, kind, columns in summary:
