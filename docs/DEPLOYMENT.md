@@ -10,6 +10,7 @@ This document covers the Makeability Lab website's production infrastructure, de
   - [Deployment Pipeline](#deployment-pipeline)
     - [Deploying to Test](#deploying-to-test)
     - [Deploying to Production](#deploying-to-production)
+    - [Database Migrations](#database-migrations-1317)
     - [What a Deploy Restarts](#what-a-deploy-restarts)
     - [Verifying Deployment](#verifying-deployment)
     - [Rolling Back](#rolling-back)
@@ -77,6 +78,67 @@ git tag 2.1.0
 git push --tags
 ```
 
+### Database Migrations (#1317)
+
+`website/migrations/` is committed. A model change ships with the migration
+written for it on a laptop (`python manage.py makemigrations website`, inside the
+container), reviewed and committed like any other code; CI fails if a model
+change has no migration (`makemigrations --check`). Nothing on the servers ever
+runs `makemigrations`, and the containers do not migrate on start. Each deploy
+workflow migrates as steps of its own, in this order:
+
+1. build the image;
+2. **ensure the database is running** (`docker compose up -d db`; normally a no-op);
+3. Preflight (settings load);
+4. **exit-code self-test**: a one-off `compose run` of a command that exits 42 must
+   report exactly 42, or the job stops (a host whose `compose run` loses exit
+   statuses would make a failed migration look green);
+5. **`wait_for_db --timeout 30`** in a one-off container;
+6. **`migrate_safely`** in a one-off container: `migrate` with a 3-second
+   `lock_timeout`, step labels, and a failure report that names only the
+   exception class, the SQLSTATE and catalog identifiers, never row data
+   (the Actions log is public);
+7. replace the containers (below).
+
+If any of steps 4–6 fails, the job fails and the old containers keep serving.
+Exit status **75** from `migrate_safely` means another session held a lock for
+more than 3 seconds; the migration rolled back, so re-run the job. Anything else
+is a real failure: read the step's log, fix, and push. Both workflows share a
+concurrency group per server (`deploy-test`, `deploy-prod`) that queues rather
+than cancels, so two deploys never migrate at once.
+
+**Escape hatch:** the repository variable `SKIP_DEPLOY_MIGRATE=true` skips steps
+4–6. It is safe only for a release with no new migrations; otherwise the new code
+serves on a schema it doesn't match. `/version.json` reports
+`"migrations_applied": false` in that state.
+
+**Probe (run by hand):** the `deployProbe` workflow (Actions → deployProbe → Run
+workflow, pick `test` or `prod`) checks steps 4 and 5 on a server's host and that
+neither replaced the database container, printing pass/fail only. It has no
+`actions/checkout` on purpose: the runner's workspace is the live site's `/code`.
+Run it before the first tag that ships these steps, and again whenever IT changes
+podman or podman-compose on a host.
+
+**A release with DDL** (a migration that alters a table):
+
+- Rehearse it first on both server fixtures (CI does this for every push; see
+  "Rehearsing against a server's schema" below).
+- Before tagging prod, check `/version.json` on prod: `backup_ok` is `true` and
+  `last_backup_at` is today (UTC). Avoid tagging between 00:00 and 01:00 UTC, when
+  the day's first backup pass runs `pg_dump`.
+- A leftover one-off `*_website_tmp*` container created with `--requires=db` is a
+  known podman-compose failure signature after an interrupted run; ask IT to remove
+  it if a deploy reports a name conflict.
+
+**Database states:**
+
+- Both servers already record `('website', '0001_initial')` (since 2018), so the
+  committed `0001_initial` is a no-op there. Never use `--fake-initial`.
+- A database with the tables but no `website.0001_initial` row (a hand-restored
+  dump, say) needs `python manage.py migrate website 0001 --fake` once, then a
+  normal migrate.
+- An empty database (a new laptop) is built by `migrate` from scratch.
+
 ### What a Deploy Restarts
 
 The last step of both workflows is `docker compose up -d --force-recreate`, which
@@ -86,12 +148,13 @@ is needed because `docker compose` runs podman-compose on these hosts, and its p
 
 - The site is down from that step until startup finishes. podman-compose removes
   the old containers before it creates the new ones, so if creating or starting
-  them fails, nothing is serving until a later deploy succeeds. The image build and
-  the Preflight check run earlier, while the old site is still up.
-- Postgres restarts too, so startup runs `wait_for_db` before the schema steps. It
-  waits about 60 seconds at most, then startup continues anyway. If `debug.log` says
-  `wait_for_db: Database not reachable`, the migrations were probably skipped:
-  re-run the deploy workflow once the database is up.
+  them fails, nothing is serving until a later deploy succeeds. The image build,
+  Preflight and the migrate steps run earlier, while the old site is still up.
+- Postgres restarts too, so startup runs `wait_for_db` before the steps that need
+  the database. It waits about 60 seconds at most, then startup continues anyway.
+  Migrations have already run by then (above), so a `wait_for_db: Database not
+  reachable` line in `debug.log` means only the startup data-maintenance commands
+  were skipped: restart the site by re-running the deploy workflow.
 
 ### Verifying Deployment
 
@@ -112,6 +175,9 @@ curl -s https://makeabilitylab-test.cs.washington.edu/version.json | python3 -m 
   so an old image that restarts after the checkout changed shows the new version too.
 - `static_manifest_hash` shows which static files are live. It comes from inside the
   image and should equal the hash on the `PREFLIGHT OK` line of that deploy's log.
+- `migrations_applied` is `true` when the database has every migration the running
+  code ships, `false` when it doesn't (the deploy's migrate step was skipped or
+  failed), and `null` when the database could not be asked. Cached for a minute.
 
 `git_sha` equal to the commit you pushed proves the running container was created
 by that deploy. If a CSS, JS or image file changed, a matching `static_manifest_hash`
@@ -126,6 +192,11 @@ in the repository's GitHub Actions tab (`gh run list --workflow=deploycse-test.y
 Revert the merge commit on `master` and push: that deploys the previous code to the
 test server, static files included, because they are part of the image. If a tagged
 release is bad, tag the revert. Nothing on the servers has to be changed by hand.
+
+A revert does **not** undo a migration that already ran: the schema stays migrated
+and the previous code runs on it. So every migration must leave a schema the
+previous release's code still works on (add a nullable column before code uses it,
+stop using a column a release before dropping it). Undoing one is a new migration.
 
 ### Image dependency: ffmpeg (banner videos, #1468)
 
@@ -517,8 +588,11 @@ directions: missing and extra tables and columns, type, nullability and
 default differences, primary keys not generated as identity columns, missing
 and extra indexes and constraints (matched by the columns they cover, not by
 name), foreign keys pointing elsewhere, and any model construct the report
-cannot compare. It also shows the `website` rows of `django_migrations` and
-whether the server's `website/migrations/` directory exists and is writable.
+cannot compare. It also shows the `website` rows of `django_migrations`,
+whether the server's `website/migrations/` directory exists and is writable,
+whether the site's database role is a superuser, and which tables that role does
+not own (a migration's `ALTER TABLE` needs one or the other; the JSON's
+`privileges` section, booleans only, no role names).
 
 **Download full schema (JSON)** returns `schema-report-<env>-<date>.json`, built
 in memory and sent only to your browser (nothing is written on the server). It
@@ -574,7 +648,7 @@ PGHOST=localhost PGUSER=admin PGPASSWORD=password PGDATABASE=makeability \
 # 3. Rehearse a deploy step on it (after the same faithfulness check), and print
 #    the diff from the models afterwards.
 ... python scripts/rehearse_schema.py website/tests/fixtures/schema/test-2026-12-05.json \
-  --run "migrate --noinput"
+  --run "migrate_safely"
 ```
 
 `schema_report_to_sql.py` never pastes text from the report into SQL. It
@@ -585,7 +659,16 @@ partial indexes, generated columns, ...) with a message naming the table.
 database named `schema_rehearsal_<random>` that it drops at the end. It never
 touches the `makeability` database. Before any `--run` step it checks that the
 replica matches the fixture, and stops if it doesn't. The CI `test` job
-round-trips every committed fixture on each push and PR.
+round-trips every committed fixture on each push and PR, then runs the deploy's
+`migrate_safely` step on the replica, so every committed migration is rehearsed
+against both servers' schemas before it ships.
+
+The two committed fixtures (`test-2026-12-05.json`, `prod-2026-12-15.json`) are
+frozen: they hold the `website` migration names each server generated for itself
+before migrations were committed. `website/tests/test_migration_names.py` fails if
+a committed migration reuses one of those names (Django would skip it on that
+server as already applied). Never refresh those files in place; add a new file
+for a newer snapshot.
 
 The startup command `add_missing_model_columns` shares the report's column
 comparison and logs type and nullability drift to `debug.log`; when it only

@@ -120,6 +120,15 @@ Step 5 is the real test. `migrate --check` exits non-zero if Django thinks
 migrations are pending, which is how you'd catch a restore that brought back
 tables but not the `django_migrations` table.
 
+### After a restore on a server: re-run the deploy
+
+The containers no longer migrate on start (#1317); migrations run only as a step
+of the deploy workflow. After CSE IT restores a server's database (from a dump or
+a volume snapshot), re-run that server's latest deploy workflow (Actions → the
+deploy run → Re-run all jobs), so `migrate_safely` brings an older restore point
+up to the schema the running code expects. Then check that `/version.json` says
+`"migrations_applied": true`.
+
 ### Restoring production or test
 
 **This requires someone with Docker access on the host** — `grabthar` for

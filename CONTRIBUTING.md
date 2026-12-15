@@ -78,7 +78,7 @@ If you dev on Windows, you should use [WSL2](https://docs.microsoft.com/en-us/wi
     ```bash
     chmod 755 docker-entrypoint.sh
     chmod 777 media
-    mkdir -p website/migrations && chmod -R 777 website/
+    chmod -R 777 website/
     ```
 5.  **Build and Run:**
     ```bash
@@ -279,21 +279,57 @@ When you fix a bug that's reachable through a real queryset, URL, view, or templ
 
 If a fix is genuinely not unit-testable (FD leaks, `super().save()`-dependent paths), say so explicitly in the commit body rather than writing a brittle test or skipping silently.
 
+### Database migrations (#1317)
+
+`website/migrations/` is committed. When you change a model:
+
+```bash
+# inside the website container
+python manage.py makemigrations website   # review the new file, then commit it with the model change
+python manage.py migrate
+```
+
+CI fails a change whose models differ from the migrations (`makemigrations --check`),
+and rehearses every migration against both servers' schemas. The servers never run
+`makemigrations`; the deploy workflows apply committed migrations as a step of their
+own (`manage.py migrate_safely`, see `docs/DEPLOYMENT.md`). The local-dev stack
+migrates on start (`ML_MIGRATE_ON_START=true` in `docker-compose-local-dev.yml`).
+
+A migration must leave a schema the previous release's code still works on, because
+a revert does not undo it. Don't reuse a name from the frozen server fixtures
+(`website/tests/test_migration_names.py` checks).
+
+**Laptops with the old, gitignored history:** before you pull the commit that adds
+`website/migrations/`, delete your own generated migration files. They were
+ignored, so git overwrites your `0001_initial.py` without asking and leaves your
+`0002_...` files behind, now stacked on the committed `0001_initial` that already
+contains their changes, and `migrate` fails:
+
+```bash
+git status --short --ignored website/migrations/   # these are yours, not the repo's
+rm -f website/migrations/0*.py
+git pull
+```
+
+Your local database already records `website.0001_initial`, so the committed one is
+treated as applied. If `migrate` then complains about columns that already exist, or
+you restored a dump with tables but no `website` rows in `django_migrations`, run
+`python manage.py migrate website 0001 --fake` once. Never use `--fake-initial`.
+
 ### Troubleshooting tests
 
-`website/migrations/` is **gitignored** — each environment (your laptop, test, production) maintains its own migration history on disk, which can drift. The `--settings=makeabilitylab.settings_test` shim is the durable fix (#1267): it sets `MIGRATION_MODULES = {'website': None}`, so the test runner builds the `website` schema directly from the current models instead of replaying that local history. **Use the shim and these symptoms shouldn't appear at all.**
+The test database is built by running the committed migrations, like a server
+(the old `MIGRATION_MODULES` shim in `settings_test.py` is gone). If a run fails at
+test-DB creation with **`database "test_makeability" already exists`**, a prior run
+left it behind; answer `yes`, pass `--noinput`, or drop it:
 
-If you forget the shim and the legacy `manage.py test website` fails at test-DB creation:
-
-- **`database "test_makeability" already exists`** — a prior failed run left it half-built. Drop and retry (or just switch to the shim):
-  ```bash
-  docker exec makeabilitylabwebsite-db-1 psql -U admin -d postgres -c "DROP DATABASE IF EXISTS test_makeability;"
-  ```
-- **`column "..." of relation "..." already exists`** — a local migration file duplicates a field that a later `0001_initial` regeneration already includes. The shim sidesteps this entirely.
+```bash
+docker exec makeabilitylabwebsite-db-1 psql -U admin -d postgres -c "DROP DATABASE IF EXISTS test_makeability;"
+```
 
 ### Continuous integration
 
-`.github/workflows/test.yml` runs the suite (with the test-settings shim, against a Postgres 16 service container) on every push to `master` and every pull request. GitHub Actions is free and unlimited for this public repo. A failing run shows a red ✗ on the commit/PR and emails the author — it **reports** status, it does not block the push or the test-server deploy. Each run also measures coverage (see [Test coverage](#test-coverage)). The remaining testing roadmap (Pa11y-in-CI, test backfill) is tracked in [#1278](https://github.com/makeabilitylab/makeabilitylabwebsite/issues/1278).
+`.github/workflows/test.yml` runs the suite (with `settings_test`, against a Postgres 16 service container) on every push to `master` and every pull request. GitHub Actions is free and unlimited for this public repo. A failing run shows a red ✗ on the commit/PR and emails the author — it **reports** status, it does not block the push or the test-server deploy. Each run also measures coverage (see [Test coverage](#test-coverage)). The remaining testing roadmap (Pa11y-in-CI, test backfill) is tracked in [#1278](https://github.com/makeabilitylab/makeabilitylabwebsite/issues/1278).
 
 ### Test coverage
 
