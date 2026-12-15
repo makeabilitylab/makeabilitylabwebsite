@@ -110,7 +110,7 @@ _MAX_BUILT_AT_LEN = 40
 def _clean_sha(value):
     """Return ``value`` if it looks like a git SHA, else ``None``."""
     value = (value or "").strip().lower()
-    return value if _SHA_RE.match(value) else None
+    return value if _SHA_RE.fullmatch(value) else None
 
 
 def _clean_built_at(value):

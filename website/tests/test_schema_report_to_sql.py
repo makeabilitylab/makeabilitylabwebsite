@@ -138,6 +138,16 @@ class ConverterOutputTests(SimpleTestCase):
                 with self.assertRaises(converter.ReportError):
                     converter.report_to_fixture(report)
 
+    def test_fixture_refuses_definitions_with_unexpected_characters(self):
+        """Definition text is committed verbatim, so anything outside the plain
+        charset real definitions use is refused before it reaches the repo."""
+        for where in ('constraints', 'indexes'):
+            with self.subTest(where=where):
+                report = _minimal_report()
+                report['database']['tables'][0][where][0]['definition'] = "PRIMARY KEY (id) -- 'x'"
+                with self.assertRaises(converter.ReportError):
+                    converter.report_to_fixture(report)
+
     def test_fixture_strips_meta_models_diff_and_timestamps(self):
         report = _minimal_report()
         report['models'] = {'tables': []}
@@ -374,3 +384,13 @@ class RoundTripComparisonTests(SimpleTestCase):
                 replica = _minimal_report()
                 change(replica)
                 self.assertTrue(self.rehearsal.compare_round_trip(_minimal_report(), replica))
+
+    def test_difference_names_the_first_item_and_keys(self):
+        """A red CI run has to say which column changed, not just the table."""
+        replica = _minimal_report()
+        replica['database']['tables'][0]['columns'][1]['nullable'] = True
+        name = replica['database']['tables'][0]['columns'][1]['name']
+        problems = self.rehearsal.compare_round_trip(_minimal_report(), replica)
+        self.assertEqual(len(problems), 1)
+        self.assertIn(repr(name), problems[0])
+        self.assertIn('keys nullable', problems[0])

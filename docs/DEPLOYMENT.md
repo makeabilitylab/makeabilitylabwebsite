@@ -113,8 +113,9 @@ curl -s https://makeabilitylab-test.cs.washington.edu/version.json | python3 -m 
 - `static_manifest_hash` shows which static files are live. It comes from inside the
   image and should equal the hash on the `PREFLIGHT OK` line of that deploy's log.
 
-If a CSS, JS or image file changed, a matching hash also proves that the new image is
-running. `static_serving` should read `"app"`; `"legacy: ..."` means an old image is
+`git_sha` equal to the commit you pushed proves the running container was created
+by that deploy. If a CSS, JS or image file changed, a matching `static_manifest_hash`
+also proves that the new image is running. `static_serving` should read `"app"`; `"legacy: ..."` means an old image is
 running the new checkout. **`built_at` proves nothing**: it is the container's start
 time, and it has read fresh while the host served stale code. The build log is the
 workflow run's log
@@ -526,7 +527,10 @@ nullability, default, identity, collation), constraints with their definitions,
 indexes with their definitions, the names of sequences and views, the diff,
 every app's `django_migrations` rows and the migration names on disk. Versions
 are under `meta`, so two servers' files can be compared with any JSON diff tool
-outside that key.
+outside that key. `meta` holds the server's exact PostgreSQL build, so **never
+attach a raw download anywhere public**: turn it into a fixture first
+(`python3 -I scripts/schema_report_to_sql.py fixture <file>`), which strips
+`meta` and the timestamps.
 
 What the diff does **not** compare (the raw definitions are in the download):
 a foreign key's `ON DELETE` action, deferrability and `NOT VALID` state, and

@@ -103,7 +103,7 @@ def ident_list(names, where):
 def column_sql(table, column, sequences):
     """Return the column definition for CREATE TABLE, and the sequence its
     default draws from (or None)."""
-    where = f'{table}.{column.get("name")}'
+    where = f'{table!r}.{column.get("name")!r}'
     name = ident(column.get('name'), where)
     col_type = column.get('type')
     if not isinstance(col_type, str) or not TYPE_RE.fullmatch(col_type):
@@ -140,7 +140,7 @@ def column_sql(table, column, sequences):
 
 def constraint_sql(table, con, table_names):
     """Return ``ALTER TABLE ... ADD CONSTRAINT`` for one reported constraint."""
-    where = f'{table} constraint {con.get("name")}'
+    where = f'{table!r} constraint {con.get("name")!r}'
     name = ident(con.get('name'), where)
     kind = con.get('type')
     cols = con.get('columns')
@@ -174,7 +174,7 @@ def constraint_sql(table, con, table_names):
 
 def index_sql(table, index):
     """Return ``CREATE INDEX`` for one index that backs no constraint."""
-    where = f'{table} index {index.get("name")}'
+    where = f'{table!r} index {index.get("name")!r}'
     name = ident(index.get('name'), where)
     cols = index.get('columns')
     opclasses = index.get('opclasses')
@@ -310,6 +310,7 @@ def report_to_fixture(report):
     report this script would refuse.
     """
     report_to_sql(report)
+    _check_definitions(report)
     database = _pick(report['database'], 'database')
     database['other'] = _pick(database['other'], 'other')
     database['tables'] = [
@@ -331,6 +332,25 @@ def report_to_fixture(report):
             for row in (report.get('migrations') or {}).get('recorded') or []
         ]},
     }
+
+
+# Characters a constraint or index definition may contain in a committed
+# fixture. report_to_sql() rebuilds SQL from structured fields and never from
+# ``definition``, so this guards only what gets committed to the public repo:
+# a tampered or unusual report cannot smuggle arbitrary text into a fixture.
+DEFINITION_RE = re.compile(r'[A-Za-z0-9_ (),.=<>]+')
+
+
+def _check_definitions(report):
+    """Refuse a report whose constraint or index ``definition`` text holds
+    anything outside :data:`DEFINITION_RE`."""
+    for table in report['database']['tables']:
+        for item in list(table['constraints']) + list(table['indexes']):
+            text = item.get('definition')
+            if not isinstance(text, str) or not DEFINITION_RE.fullmatch(text):
+                raise ReportError(
+                    f'{table.get("name")!r} {item.get("name")!r}: definition has '
+                    'characters a fixture may not commit')
 
 
 def _pick(obj, kind):

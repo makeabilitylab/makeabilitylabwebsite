@@ -129,12 +129,28 @@ def compare_round_trip(fixture, replica):
         else:
             for part in ('columns', 'constraints', 'indexes'):
                 if want[name][part] != have[name][part]:
-                    problems.append(f'table {name}: {part} differ')
+                    problems.append(f'table {name}: {part} differ{_first_difference(want[name][part], have[name][part])}')
     if fixture['database']['other'] != replica['database']['other']:
         problems.append('database.other (sequences, views, schemas) differ')
     if recorded_names(fixture) != recorded_names(replica):
         problems.append('django_migrations rows differ')
     return problems
+
+
+def _first_difference(want, have):
+    """Name the first differing item and its differing keys (structure only,
+    so safe in a public CI log), e.g. `` (first: 'title', keys type)``."""
+    by_name = lambda items: {i.get('name'): i for i in items}
+    w, h = by_name(want), by_name(have)
+    for name in sorted(set(w) | set(h), key=str):
+        if name not in h:
+            return f' (first: {name!r} missing from the replica)'
+        if name not in w:
+            return f' (first: {name!r} only in the replica)'
+        if w[name] != h[name]:
+            keys = sorted(k for k in set(w[name]) | set(h[name]) if w[name].get(k) != h[name].get(k))
+            return f' (first: {name!r}, keys {", ".join(keys)})'
+    return ''
 
 
 def diff_summary(diff):
@@ -204,7 +220,8 @@ def main(argv=None):
             with admin.cursor() as cursor:
                 drop_replica(cursor)
         else:
-            print(f'Kept database and role {DB_NAME}.')
+            print(f'Kept database and role {DB_NAME}. The role\'s password was random and is '
+                  'not shown, so connect to the kept database as the superuser.')
         admin.close()
 
 
