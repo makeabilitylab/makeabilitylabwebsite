@@ -174,6 +174,26 @@ class VersionResponseTests(SimpleTestCase):
         env = {k: v for k, v in os.environ.items() if k not in ("ML_GIT_SHA", "ML_BUILT_AT")}
         return mock.patch.dict(os.environ, env, clear=True)
 
+    def test_reports_how_static_files_are_served(self):
+        """``static_serving`` says whether the app or the old Apache folder serves
+        CSS and JS, and ``static_manifest_hash`` identifies the files this process
+        loaded, so a deploy can be matched to its preflight log (#1528)."""
+        from makeabilitylab import settings as base_settings
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "staticfiles.json"), "w") as f:
+                json.dump({"paths": {}, "version": "1.1", "hash": "abc123"}, f)
+            with override_settings(STORAGES=base_settings.STORAGES, STATIC_ROOT=root,
+                                   STATIC_SERVING="app"):
+                data = json.loads(self.client.get("/version/").content)
+        self.assertEqual(data["static_serving"], "app")
+        self.assertEqual(data["static_manifest_hash"], "abc123")
+
+    @override_settings(STATIC_SERVING="legacy: whitenoise is not installed in this image")
+    def test_static_manifest_hash_is_null_without_a_manifest(self):
+        data = json.loads(self.client.get("/version/").content)
+        self.assertTrue(data["static_serving"].startswith("legacy"))
+        self.assertIsNone(data["static_manifest_hash"])
+
     def test_build_info_missing_falls_back_to_unknown(self):
         with self._env_without_build_vars():
             # Point at a path that doesn't exist.

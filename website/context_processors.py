@@ -17,6 +17,18 @@ def recent_news(request):
 
     return { 'recent_news': news_items, }
 
+def google_analytics(request):
+    """Set ``GOOGLE_ANALYTICS_ENABLED``: True on the production site only.
+
+    ``base.html`` loads the Google Analytics tag only when this is True, so
+    the test site, local dev and CI never send page views to the production
+    property. It used to key on Django's ``debug`` variable, which left a
+    server out only while it ran with DEBUG on; both servers now run with
+    DEBUG off (``resolve_debug`` in settings.py), so it keys on ``DJANGO_ENV``.
+    Tests: ``website/tests/test_google_analytics.py``.
+    """
+    return {'GOOGLE_ANALYTICS_ENABLED': getattr(settings, 'DJANGO_ENV', None) == 'PROD'}
+
 def admin_version_info(request):
     """
     Make version and debug info available to all templates.

@@ -150,8 +150,13 @@ TEMPLATE BLOCKS:
     {% block scripts %}{% endblock %}
   </script>
 
-  {% if debug %}
-  <script>console.log("Development mode: Google Analytics disabled");</script>
+  {% comment %}
+    Google Analytics runs on the production site only (DJANGO_ENV=PROD), so test,
+    local dev and CI traffic never reaches the production property. See
+    website.context_processors.google_analytics.
+  {% endcomment %}
+  {% if not GOOGLE_ANALYTICS_ENABLED %}
+  <script>console.log("Google Analytics disabled: not the production site");</script>
   {% else %}
   <!-- Google tag (gtag.js) — GA4 property G-M18PCH55ZP (#855).
        Loads GA4 directly instead of chain-loading it off the retired Universal

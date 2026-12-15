@@ -87,6 +87,17 @@ _COMPACT_GEOMETRY_JS = """
 }
 """
 
+# Page scroll width and how many rows the visible pager items occupy.
+_ROWS_JS = """
+() => {
+  const doc = document.documentElement;
+  const items = Array.from(document.querySelectorAll('.news-pagination .pagination > li'))
+      .filter(el => el.getClientRects().length > 0);
+  const tops = new Set(items.map(el => Math.round(el.getBoundingClientRect().top)));
+  return {scrollWidth: doc.scrollWidth, clientWidth: doc.clientWidth, rows: tops.size};
+}
+"""
+
 
 class NewsPaginationE2ETests(PlaywrightLiveServerTestCase):
 
@@ -199,8 +210,7 @@ class NewsPaginationE2ETests(PlaywrightLiveServerTestCase):
         # (at 320px: Newer 130px + Older 116px + two 24px gaps is 294px
         # against a 290px pager), and at 40px up to about 430px. Only the
         # 32px/320px middle-page cell of the grid below falls in that band.
-        # A stacked layout for that band is an open design question (#1504
-        # review 2).
+        # Accepted as is (Jon, 2026-12-06): no stacked layout for that band.
         cases = [(f, w, n) for f in (20, 24, 32) for w in (320, 375)
                  for n in (1, 14, NUM_PAGES)
                  if not (f == 32 and w == 320 and 1 < n < NUM_PAGES)]
@@ -221,3 +231,25 @@ class NewsPaginationE2ETests(PlaywrightLiveServerTestCase):
                 for b in boxes + [g["label"]]:
                     self.assertGreaterEqual(b["left"] + 0.5, nav["left"], g)
                     self.assertLessEqual(b["right"], nav["right"] + 0.5, g)
+
+    def test_windowed_pager_wraps_with_larger_text(self):
+        """
+        Just above the compact breakpoint, a larger default font makes the
+        windowed row wider than the container. ``flex-wrap: wrap`` on the
+        list then moves controls onto a second row instead of making the page
+        scroll sideways. Without that rule, these cases scroll (scrollWidth
+        770 at 24px/769px, 896 to 1007 at 32px from 769 to 992px).
+        """
+        cases = [(24, 769), (24, 800), (32, 769), (32, 900), (32, 992)]
+        middle_page = 14
+        for root_font_px, width in cases:
+            with self.subTest(font=root_font_px, width=width):
+                m = self._measure(width, middle_page, script=_ROWS_JS,
+                                  root_font_px=root_font_px)
+                self.assertLessEqual(
+                    m["scrollWidth"], m["clientWidth"],
+                    f"horizontal scroll: scrollWidth {m['scrollWidth']}")
+                # Guards the test itself: if the row stops wrapping here (a
+                # smaller font scale, fewer controls), these cases no longer
+                # exercise flex-wrap and need larger fonts or narrower widths.
+                self.assertGreater(m["rows"], 1, m)

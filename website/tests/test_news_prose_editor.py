@@ -24,6 +24,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
+from django.templatetags.static import static
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 
@@ -235,6 +236,31 @@ class NewsImageUploadViewTests(DatabaseTestCase):
         resp = self.client.post(self.url, {"CKEditorFuncNum": "1"})
         self.assertEqual(resp.status_code, 403)
 
+    @override_settings(MEDIA_ROOT=_TMP_MEDIA)
+    def test_negative_func_num_survives_the_upload(self):
+        """The editor numbers its callbacks -1, -2, ... (``--_ckFuncNum`` in
+        django-prose-editor's figure.js). Dropping the minus-signed number saved
+        the file but never inserted the image, with no error shown."""
+        self.client.force_login(self.staff)
+        resp = self.client.get(self.url, {"CKEditorFuncNum": "-1"})
+        self.assertIn('name="CKEditorFuncNum" value="-1"', resp.content.decode())
+
+        upload = SimpleUploadedFile("negative.gif", _GIF_1PX, content_type="image/gif")
+        resp = self.client.post(self.url, {"CKEditorFuncNum": "-1", "upload": upload})
+        self.assertIn("/uploads/", resp.context["uploaded_url"])
+        # The script the popup runs, not just the context. |escapejs writes "-"
+        # as \u002D, which JavaScript reads back as "-1".
+        body = resp.content.decode()
+        self.assertIn('var n = "\\u002D1";', body)
+        self.assertIn("callFunction(n, url", body)
+
+    def test_malformed_negative_func_num_is_dropped(self):
+        self.client.force_login(self.staff)
+        for value in ("-", "--1", "1-1", "-1\n", "-1;alert(1)", "-\u0663"):
+            with self.subTest(value=value):
+                resp = self.client.get(self.url, {"CKEditorFuncNum": value})
+                self.assertEqual(resp.context["func_num"], "")
+
     def test_non_numeric_func_num_is_dropped(self):
         self.client.force_login(self.staff)
         resp = self.client.get(self.url, {"CKEditorFuncNum": "1);alert(1"})
@@ -330,11 +356,11 @@ class NewsAdminWidgetTests(DatabaseTestCase):
         imports = json.loads(maps[0].group(1))["imports"]
         self.assertEqual(
             imports.get("django-prose-editor/editor"),
-            "/static/django_prose_editor/editor.js",
+            static("django_prose_editor/editor.js"),
         )
         self.assertEqual(
             imports.get("django-prose-editor/configurable"),
-            "/static/django_prose_editor/configurable.js",
+            static("django_prose_editor/configurable.js"),
         )
 
         # Every module script, inline or external, in page order. Attribute
@@ -344,8 +370,8 @@ class NewsAdminWidgetTests(DatabaseTestCase):
             for m in re.finditer(r'<script\b[^>]*\stype="module"[^>]*>', body)
         ]
         srcs = {src.group(1) for _, src in modules if src}
-        for src in ("/static/django_prose_editor/editor.js",
-                    "/static/django_prose_editor/configurable.js"):
+        for src in (static("django_prose_editor/editor.js"),
+                    static("django_prose_editor/configurable.js")):
             with self.subTest(src=src):
                 self.assertIn(src, srcs)
         self.assertTrue(modules, "no module scripts on the page")

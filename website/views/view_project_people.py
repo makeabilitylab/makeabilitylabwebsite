@@ -31,6 +31,7 @@ from django.contrib.admin.views.decorators import staff_member_required
 from django.utils import timezone
 from django.db.models import Count, Q
 from django.shortcuts import render
+from django.views.decorators.cache import never_cache
 
 from website.models import Person, Project, Publication
 from website.models.position import Position, Title
@@ -215,6 +216,9 @@ def _build_person_payload(person, director_id, is_phd_advisee, today):
     }
 
 
+# never_cache must wrap the staff gate (be listed first) so the anonymous login
+# redirect is marked no-store as well as the staff page.
+@never_cache
 @staff_member_required
 def view_project_people(request):
     """
@@ -227,6 +231,7 @@ def view_project_people(request):
         Rendered ``website/view_project_people.html`` with three context lists
         (projects, people, abstracted titles) for client-side rendering.
         Anonymous and non-staff users are redirected to the admin login.
+        Every response, the redirect included, is marked uncacheable.
     """
     today = date.today()
 

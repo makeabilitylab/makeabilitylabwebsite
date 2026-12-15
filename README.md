@@ -24,8 +24,7 @@ We use Docker to containerize our development environment, ensuring consistency 
 
 ```
 makeabilitylabwebsite/
-├── website/          # Main Django application
-├── static/           # Static assets (CSS, JS, images)
+├── website/          # Main Django application (CSS, JS and images in website/static/)
 ├── media/            # User-uploaded content (publications, slides)
 ├── templates/        # Django HTML templates
 └── docs/             # Additional documentation

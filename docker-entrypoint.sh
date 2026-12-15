@@ -3,10 +3,9 @@
 # This docker-entrypoint script is based on https://stackoverflow.com/a/33993532/388117
 
 echo "*************** docker-entrypoint.sh ***************************"
-echo "Running 'docker-entrypoint.sh', which executes three things"
-echo "1. Collects static files"
-echo "2. Applies database migrations"
-echo "3. Starts server"
+echo "Running 'docker-entrypoint.sh', which executes two things"
+echo "1. Applies database migrations"
+echo "2. Starts server"
 echo "******************************************"
 
 echo "But first, let's print out some environment-related contexts to ensure we're all on the same page:"
@@ -47,6 +46,14 @@ echo ""
 # setfacl -m u:48:rwx /code
 # chown -R apache /code
 
+echo "****************** STEP -2/5: docker-entrypoint.sh ************************"
+echo "-2. Running 'python manage.py tidy_rotated_logs' to delete numbered copies of debug.log"
+echo "******************************************"
+# The log is a single file (backupCount=0 in settings.py); this deletes the
+# debug.log.<n> copies an earlier configuration left in the media tree. It runs
+# first so they are gone as early as possible. Idempotent and never fatal.
+python manage.py tidy_rotated_logs
+
 # Capture build/version info for the /version/ endpoint (#1366).
 # The servers deploy via git, so .git is present and `git rev-parse` works; we
 # capture the short SHA + a timestamp ONCE here (not per request) into a small
@@ -75,13 +82,18 @@ echo "git_sha=$ML_GIT_SHA built_at=$ML_BUILT_AT"
 printf '{"git_sha": "%s", "built_at": "%s"}\n' "$GIT_SHA" "$BUILT_AT" 2>/dev/null > build-info.json \
   || echo "Could not write build-info.json (read-only checkout); using ML_GIT_SHA/ML_BUILT_AT instead"
 
-# Collect static files
-echo "****************** STEP 1/5: docker-entrypoint.sh ************************"
-echo "1. Collecting static files"
-echo "******************************************"
-python manage.py collectstatic --noinput
+# Static files are not collected here: the Dockerfile does it while building the
+# image (#1528).
 
 #python manage.py datetodatetime
+
+echo "****************** STEP 1.1/5: docker-entrypoint.sh ************************"
+echo "1.1 Running 'python manage.py wait_for_db' to wait until Postgres accepts connections"
+echo "******************************************"
+# Deploys recreate every container at once, so Postgres may still be starting.
+# Without this wait the schema steps below could fail on a refused connection
+# and be skipped, because this script carries on when a step fails.
+python manage.py wait_for_db || echo "wait_for_db gave up; continuing startup without a confirmed database"
 
 # Apply database migrations
 # TODO: explore doing migration in compose yml file: https://stackoverflow.com/a/44283611
@@ -240,9 +252,9 @@ python manage.py warm_api_thumbnails
 # static-file serving under DEBUG=True. See issue #1034.
 #
 # This swap is entirely inside the container -- UW CSE's Apache still reverse-
-# proxies dynamic requests to 127.0.0.1:8571 (-> container :8000) and serves
-# /static/ and /media/ directly, exactly as before -- so it ships via the
-# normal push-to-deploy path with no Apache/IT changes.
+# proxies requests to 127.0.0.1:8571 (-> container :8000) and serves /media/
+# directly -- so it ships via the normal push-to-deploy path with no Apache/IT
+# changes. CSS, JS and images come from Gunicorn too, at /assets/ (#1528).
 #
 # Gunicorn tuning (overridable via env vars in the compose file):
 #   GUNICORN_WORKERS  number of worker processes. The (2*cores)+1 rule of thumb

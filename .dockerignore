@@ -2,3 +2,9 @@ website/migrations/
 media/
 design/
 readme/
+# A local config.ini would steer the collectstatic run in the Dockerfile. It is
+# mounted at runtime instead.
+config.ini
+# Leftover collectstatic output from before #1528 (the repo root's, not
+# website/static).
+static/

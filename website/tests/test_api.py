@@ -27,7 +27,7 @@ from website.api.serializers import (
     API_PERSON_THUMBNAIL_SIZE,
     API_PROJECT_THUMBNAIL_SIZE,
 )
-from website.models import Grant, Person, Position, ProjectRole, Sponsor
+from website.models import Grant, Person, Position, Project, ProjectRole, Sponsor
 from website.models.person import PERSON_THUMBNAIL_SIZE
 from website.models.position import Title
 from website.models.project import PROJECT_THUMBNAIL_SIZE
@@ -217,6 +217,145 @@ class ApiTestCase(DatabaseTestCase):
 
     def test_unknown_project_detail_404(self):
         self.assertEqual(self.client.get("/api/v1/projects/nope/").status_code, 404)
+
+    # ---- nested projects and ?project= follow project visibility ------------
+    #
+    # A publication or grant can be tagged with a project that is not public
+    # yet. The nested ``projects`` list leaves such projects out, and
+    # ``?project=`` treats their slug exactly like a slug that does not exist.
+    # The artifact itself stays listed: papers and grants have no
+    # visibility flag of their own.
+
+    def _nested_slugs(self, payload):
+        return [p["short_name"] for p in payload["projects"]]
+
+    def _result_by_id(self, url, obj_id):
+        results = self.client.get(url).json()["results"]
+        return next(r for r in results if r["id"] == obj_id)
+
+    def _make_null_visibility_project(self):
+        project = self.make_project(name="Legacy Null", short_name="legacynull")
+        Project.objects.filter(pk=project.pk).update(is_visible=None)
+        return project
+
+    def test_publication_list_omits_hidden_nested_projects(self):
+        pub = self.project_pubs[0]
+        pub.projects.add(self.hidden_project)
+        payload = self._result_by_id("/api/v1/publications/?page_size=100", pub.id)
+        self.assertEqual(self._nested_slugs(payload), ["projectsidewalk"])
+
+    def test_publication_detail_omits_hidden_nested_projects(self):
+        pub = self.project_pubs[0]
+        pub.projects.add(self.hidden_project)
+        payload = self.client.get(f"/api/v1/publications/{pub.id}/").json()
+        self.assertEqual(self._nested_slugs(payload), ["projectsidewalk"])
+
+    def test_project_publications_subresource_omits_hidden_co_projects(self):
+        pub = self.project_pubs[0]
+        pub.projects.add(self.hidden_project)
+        payload = self._result_by_id(
+            "/api/v1/projects/projectsidewalk/publications/?page_size=100", pub.id)
+        self.assertEqual(self._nested_slugs(payload), ["projectsidewalk"])
+
+    def test_grant_list_and_detail_omit_hidden_nested_projects(self):
+        self.grant.projects.add(self.hidden_project)
+        listed = self._result_by_id("/api/v1/grants/", self.grant.id)
+        detail = self.client.get(f"/api/v1/grants/{self.grant.id}/").json()
+        self.assertEqual(self._nested_slugs(listed), ["projectsidewalk"])
+        self.assertEqual(self._nested_slugs(detail), ["projectsidewalk"])
+
+    def test_project_grants_subresource_omits_hidden_co_projects(self):
+        self.grant.projects.add(self.hidden_project)
+        payload = self._result_by_id(
+            "/api/v1/projects/projectsidewalk/grants/", self.grant.id)
+        self.assertEqual(self._nested_slugs(payload), ["projectsidewalk"])
+
+    def test_publication_with_only_hidden_projects_stays_listed_with_empty_projects(self):
+        self.other_pub.projects.add(self.hidden_project)
+        body = self.client.get("/api/v1/publications/?page_size=100").json()
+        self.assertEqual(body["count"], 7)
+        payload = next(r for r in body["results"] if r["id"] == self.other_pub.id)
+        self.assertEqual(payload["projects"], [])
+
+    def test_grant_with_only_hidden_projects_stays_listed_with_empty_projects(self):
+        grant = Grant.objects.create(title="Grant For Hidden Work",
+                                     sponsor=self.sponsor, date=date(2020, 1, 1))
+        grant.projects.add(self.hidden_project)
+        body = self.client.get("/api/v1/grants/").json()
+        self.assertEqual(body["count"], 2)
+        payload = next(r for r in body["results"] if r["id"] == grant.id)
+        self.assertEqual(payload["projects"], [])
+
+    def test_publications_project_filter_treats_hidden_slug_as_unknown(self):
+        # Tagged with a hidden AND a visible project, so a filter that checks
+        # visibility on a different project row than it matched the slug on
+        # (two chained .filter() calls on the M2M) is caught.
+        self.project_pubs[0].projects.add(self.hidden_project)
+        unknown = self.client.get("/api/v1/publications/?project=nosuchproj")
+        # The lookup is case-insensitive, so a case variant of the hidden slug
+        # must be refused too.
+        for slug in ("secretproj", "SECRETPROJ", "SecretProj"):
+            with self.subTest(slug=slug):
+                hidden = self.client.get(f"/api/v1/publications/?project={slug}")
+                self.assertEqual(hidden.status_code, 200)
+                self.assertEqual(hidden.json(), unknown.json())
+                self.assertEqual(hidden.json()["count"], 0)
+        # ...while a case variant of a visible slug still matches.
+        visible = self.client.get("/api/v1/publications/?project=PROJECTSIDEWALK")
+        self.assertGreater(visible.json()["count"], 0)
+
+    def test_grants_project_filter_treats_hidden_slug_as_unknown(self):
+        self.grant.projects.add(self.hidden_project)  # also tagged visible
+        unknown = self.client.get("/api/v1/grants/?project=nosuchproj")
+        # The lookup is case-insensitive, so a case variant of the hidden slug
+        # must be refused too.
+        for slug in ("secretproj", "SECRETPROJ", "SecretProj"):
+            with self.subTest(slug=slug):
+                hidden = self.client.get(f"/api/v1/grants/?project={slug}")
+                self.assertEqual(hidden.status_code, 200)
+                self.assertEqual(hidden.json(), unknown.json())
+                self.assertEqual(hidden.json()["count"], 0)
+        # ...while a case variant of a visible slug still matches.
+        visible = self.client.get("/api/v1/grants/?project=PROJECTSIDEWALK")
+        self.assertGreater(visible.json()["count"], 0)
+
+    def test_null_visibility_is_hidden_in_nested_projects_and_filter(self):
+        legacy = self._make_null_visibility_project()
+        pub = self.project_pubs[0]
+        pub.projects.add(legacy)
+        self.grant.projects.add(legacy)
+
+        pub_payload = self.client.get(f"/api/v1/publications/{pub.id}/").json()
+        grant_payload = self.client.get(f"/api/v1/grants/{self.grant.id}/").json()
+        self.assertEqual(self._nested_slugs(pub_payload), ["projectsidewalk"])
+        self.assertEqual(self._nested_slugs(grant_payload), ["projectsidewalk"])
+        for resource in ("publications", "grants"):
+            with self.subTest(resource=resource):
+                body = self.client.get(f"/api/v1/{resource}/?project=legacynull").json()
+                self.assertEqual(body["count"], 0)
+
+    def test_nested_projects_do_not_scale_queries_with_rows(self):
+        """Hiding nested projects must reuse the prefetch: the query count is
+        the same for 2 and for 6 publications tagged visible + hidden."""
+        url = "/api/v1/publications/?year=2017&page_size=100"
+
+        def add_tagged_pubs(count):
+            for i in range(count):
+                pub = self.make_publication(title=f"Tagged {i} {count}", year=2017)
+                pub.projects.add(self.project, self.hidden_project)
+
+        add_tagged_pubs(2)
+        baseline = self._count_queries(url)
+        add_tagged_pubs(4)
+        self.assertEqual(self.client.get(url).json()["count"], 6)
+        self.assertEqual(self._count_queries(url), baseline)
+
+    def test_visible_nested_project_has_exactly_its_five_fields(self):
+        payload = self.client.get(
+            f"/api/v1/publications/{self.project_pubs[0].id}/").json()
+        self.assertEqual(len(payload["projects"]), 1)
+        self.assertEqual(list(payload["projects"][0]),
+                         ["id", "short_name", "name", "display_short_name", "url"])
 
     # ---- project sub-resources ----------------------------------------------
 

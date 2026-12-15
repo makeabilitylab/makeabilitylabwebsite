@@ -12,7 +12,7 @@ A few things:
   https://docs.djangoproject.com/en/4.2/topics/settings/#altering-settings-at-runtime
 """
 
-import importlib.util # for the optional django-axes wiring
+import importlib.util # for the optional django-axes and WhiteNoise wiring
 import os
 import re # for _HOSTNAME_RE
 import tempfile # for the log-rotation lock-file dir, see _file_log_handler
@@ -261,8 +261,8 @@ if DJANGO_ENV in ('PROD', 'TEST'):
     SESSION_COOKIE_AGE = 24 * 60 * 60
 
 # Makeability Lab Global Variables, including Makeability Lab version
-ML_WEBSITE_VERSION = "2.37.2" # Keep this updated with each release and also change the short description below
-ML_WEBSITE_VERSION_DESCRIPTION = "Deploy fix: the deploy job no longer kills the Podman containers it just started on the production host. Otherwise the same as 2.37.0: projects topic sidebar, converted banner videos, Django 5.2.20."
+ML_WEBSITE_VERSION = "2.39.0" # Keep this updated with each release and also change the short description below
+ML_WEBSITE_VERSION_DESCRIPTION = "Style and script changes now go live with each deploy: the site serves its own CSS and JS, and browsers fetch new versions right away."
 DATE_MAKEABILITYLAB_FORMED = datetime.date(2012, 1, 1)  # Date Makeability Lab was formed
 MAX_BANNERS = 7 # Maximum number of banners on a page
 
@@ -438,18 +438,35 @@ def _file_log_handler(log_file, level, enabled):
     * ``ConcurrentRotatingFileHandler`` (issue #1439) — the intended one. On
       -test and prod, Gunicorn runs 3 worker processes (docker-entrypoint.sh)
       that each open the *same* log file, and the stdlib ``RotatingFileHandler``
-      is not multiprocess-safe: workers raced on rollover, renaming each other's
-      freshly created files and silently dropping records. The concurrent
-      handler takes a cross-process lock around every write and rollover.
+      is not multiprocess-safe: when rotated copies were still kept, workers
+      raced on rollover, renaming each other's freshly created files and
+      silently dropping records. The concurrent handler takes a cross-process
+      lock around every write and rollover, so the in-place truncation at
+      ``maxBytes`` (below) happens once, under the lock.
     * The stdlib ``RotatingFileHandler`` — if the package isn't importable or
-      no lock directory is usable. Racy on rollover (i.e. #1439 is back), but
-      logging keeps working, which beats aborting ``django.setup()``.
+      no lock directory is usable. Its ``maxBytes`` is set to 0, so it never
+      rolls over and the file grows without bound (see below), but logging
+      keeps working, which beats aborting ``django.setup()``.
     * ``NullHandler`` — ``enabled`` is False, meaning the log dir isn't
       writable. Keeps every logger's ``'file'`` handler reference valid while
       never touching disk (issue #1283).
 
     Only the first is multiprocess-safe, so which one we got is reported as
     ``log_rotation`` on ``/version.json`` (there is no console on the servers).
+
+    **One file, no rotated copies** (``backupCount=0``). The log lives in the
+    web-served media tree (see ``LOG_DIR``), so it is kept to one file under
+    one fixed name: at ``maxBytes`` the concurrent handler truncates
+    ``debug.log`` in place and starts again. The cost is that each rollover
+    discards the whole history at once. Retained history used to stay between
+    30 and 35 MiB (the live 5 MiB file plus six full copies); it now cycles
+    between 0 and 30 MiB. Numbered copies left by the old configuration are
+    deleted at container start by the ``tidy_rotated_logs`` command.
+
+    The stdlib fallback gets ``maxBytes=0``: with no backups it could never
+    roll over anyway, and past ``maxBytes`` it would close and reopen the file
+    on every record. So it simply appends and grows without bound; that
+    fallback is already a degraded state, reported on ``/version.json``.
 
     Split out of the ``LOGGING`` literal so the branches are directly testable;
     ``LOGGING`` is evaluated once at import, so a test can't re-derive it.
@@ -461,14 +478,15 @@ def _file_log_handler(log_file, level, enabled):
         'level': level,
         'class': 'logging.handlers.RotatingFileHandler',
         'filename': log_file,
-        'maxBytes': 1024*1024*5,  # 5 MB
-        'backupCount': 6,
+        'maxBytes': 0,             # stdlib fallback: never roll over (see docstring)
+        'backupCount': 0,          # no debug.log.<n> copies (see docstring)
         'formatter': 'verbose',  # can switch between verbose and simple
     }
     lock_dir = _lock_file_directory() if _HAS_CONCURRENT_LOG_HANDLER else None
     if lock_dir is not None:
         handler['class'] = 'concurrent_log_handler.ConcurrentRotatingFileHandler'
         handler['lock_file_directory'] = lock_dir
+        handler['maxBytes'] = 1024*1024*30  # 30 MiB, then truncated in place
     return handler
 
 
@@ -546,12 +564,14 @@ LOGGING = {
             'level': 'INFO',  # Change to 'INFO' or 'WARNING'
         },
         # Django logs every SQL query here at DEBUG, but only when DEBUG is on.
-        # That is on for local dev *and* on -test, where it was the bulk of the
-        # log volume behind #1439's rapid rollovers — and every record now takes
-        # a cross-process lock, so the noisiest logger is also the one paying
-        # the most for it. It also puts raw SQL in a file that is publicly
-        # downloadable (see the LOG_DIR note). Pinned to INFO, which silences
-        # query logging; set it back to DEBUG locally if you need to see them.
+        # That is local dev only now (resolve_debug forces DEBUG off on both
+        # servers); -test used to run with DEBUG on, and query logging was the
+        # bulk of the log volume behind #1439's rapid rollovers — and every
+        # record takes a cross-process lock, so the noisiest logger is also the
+        # one paying the most for it. It also puts raw SQL in a file inside
+        # the web-served media tree (see the LOG_DIR note). Pinned to INFO,
+        # which silences query logging; set it back to DEBUG locally if you
+        # need to see them.
         'django.db.backends': {
             'level': 'INFO',
         },
@@ -581,15 +601,16 @@ LOGGING = {
 # config rather than tracked separately so the two can't drift. Uppercase on
 # purpose: like LOG_TO_FILE, it's read through django.conf.settings, here by
 # /version.json ('log_rotation'). Only 'ConcurrentRotatingFileHandler' is
-# multiprocess-safe; 'RotatingFileHandler' means we degraded and #1439's
-# rollover race is live again, which is otherwise invisible on the servers.
+# multiprocess-safe; 'RotatingFileHandler' means we degraded: the log no longer
+# rolls over and grows without bound (see _file_log_handler), which is
+# otherwise invisible on the servers.
 LOG_ROTATION = LOGGING['handlers']['file']['class'].rsplit('.', 1)[-1]
 
 if LOG_TO_FILE and LOG_ROTATION != 'ConcurrentRotatingFileHandler':
     # Secondary signal only, same as the LOG_TO_FILE warning above: the channel
     # that works remotely is /version.json ('log_rotation').
-    print(f"WARNING: falling back to {LOG_ROTATION} — log rotation is NOT "
-          f"multiprocess-safe (concurrent-log-handler importable: "
+    print(f"WARNING: falling back to {LOG_ROTATION} — the log will NOT roll over "
+          f"and grows without bound (concurrent-log-handler importable: "
           f"{_HAS_CONCURRENT_LOG_HANDLER}). Check /version.json 'log_rotation'.")
 
 # ---------------------------------------------------------------------------
@@ -827,6 +848,7 @@ TEMPLATES = [
                 'django.contrib.messages.context_processors.messages',
                 'website.context_processors.recent_news',
                 'website.context_processors.admin_version_info',
+                'website.context_processors.google_analytics',
             ],
         },
     },
@@ -905,10 +927,48 @@ MEDIA_URL = '/media/'
 
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/1.9/howto/static-files/
-# URL to use when referring to static files located in STATIC_ROOT.
-# See: https://docs.djangoproject.com/en/4.2/ref/settings/#static-url
-STATIC_URL = '/static/'
-STATIC_ROOT = os.path.join(BASE_DIR, 'static')
+#
+# The app serves its own static files (#1528). `collectstatic` runs while the
+# Docker image is built, into STATIC_ROOT, and WhiteNoise serves that folder at
+# STATIC_URL under content-hashed names. So each deploy carries the CSS and JS
+# that match its code, and browsers fetch a file again only when it changes.
+#
+# - STATIC_ROOT is outside /code because the checkout is bind-mounted over /code,
+#   which would hide anything the image has there.
+# - STATIC_URL is not '/static/' because Apache answers that path on the servers
+#   itself, from an old folder that deploys don't update.
+# - With DEBUG on, `runserver` serves the files straight from the app folders, so
+#   edits show up at once and the collected copies are not used.
+#
+# If the whitenoise package is missing, everything falls back to the old /static/
+# behaviour. That happens when an old image runs a newer checkout, which is
+# possible for a few minutes of a deploy (see AXES_INSTALLED above): pages then
+# keep Apache's old styling instead of losing it. STATIC_SERVING says which mode
+# is live and is reported by /version.json.
+#
+# This must depend on nothing but the package. The image build runs without
+# DJANGO_ENV or config.ini and before anything is collected, and it has to pick
+# the same storage as the server that later runs the image.
+WHITENOISE_INSTALLED = importlib.util.find_spec("whitenoise") is not None
+STATIC_ROOT = '/staticfiles'
+STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+}
+if WHITENOISE_INSTALLED:
+    STATIC_SERVING = "app"
+    STATIC_URL = '/assets/'
+    STORAGES['staticfiles'] = {
+        'BACKEND': 'makeabilitylab.static_storage.ForgivingManifestStaticFilesStorage'}
+    # WhiteNoise's documented position: right after SecurityMiddleware, so static
+    # files get its headers but skip sessions and everything else.
+    MIDDLEWARE.insert(
+        MIDDLEWARE.index('django.middleware.security.SecurityMiddleware') + 1,
+        'whitenoise.middleware.WhiteNoiseMiddleware')
+else:
+    STATIC_SERVING = "legacy: whitenoise is not installed in this image"
+    STATIC_URL = '/static/'
+    STORAGES['staticfiles'] = {
+        'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'}
 
 # Rich text editing for the News admin is handled by django-prose-editor
 # (issue #1269). Configuration is per-field on website/models/news.py

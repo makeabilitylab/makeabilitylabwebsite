@@ -308,6 +308,7 @@ class ServerSettingsWiringTests(SimpleTestCase):
             "  'toolbar': s.DEBUG_TOOLBAR_ENABLED,\n"
             "  'toolbar_app': 'debug_toolbar' in s.INSTALLED_APPS,\n"
             "  'toolbar_mw': 'debug_toolbar.middleware.DebugToolbarMiddleware' in s.MIDDLEWARE,\n"
+            "  'file_log_level': s.LOGGING['handlers']['file'].get('level'),\n"
             "}))\n"
         )
         env = {k: v for k, v in os.environ.items()
@@ -335,6 +336,15 @@ class ServerSettingsWiringTests(SimpleTestCase):
                 self.assertFalse(values['debug'])
                 self.assertFalse(values['toolbar'] or values['toolbar_app'] or values['toolbar_mw'])
                 self.assertNotIn('CSRF_TRUSTED_ORIGINS is empty', printed)
+
+    def test_servers_log_to_the_file_at_info_even_if_config_says_debug(self):
+        """The file log is in the web-served media tree, so the servers keep it
+        at INFO; DEBUG-level records stay a local-dev thing. Off-server with
+        DEBUG on, the level is DEBUG, which shows the expression is live."""
+        for env, level in (('PROD', 'INFO'), ('TEST', 'INFO'), (None, 'DEBUG')):
+            with self.subTest(env=env):
+                values, _ = self.load(env, self.SERVER_INI)
+                self.assertEqual(values['file_log_level'], level)
 
     def test_star_only_allowed_hosts_warns_on_a_server(self):
         ini = "[Django]\nSECRET_KEY = test-only-not-a-real-key\nALLOWED_HOSTS = *\n"

@@ -1,7 +1,6 @@
 from django.db.models.signals import post_save, m2m_changed
 from django.dispatch import receiver
 from website.models import Artifact, Talk, Publication, Poster, Grant
-from wand.image import Image, Color
 from django.conf import settings
 import os
 from django.core.files import File

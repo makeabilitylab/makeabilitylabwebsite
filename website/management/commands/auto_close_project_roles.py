@@ -31,7 +31,10 @@ class Command(BaseCommand):
                     # Use the earlier of the project's end_date and the position's end_date
                     end_date = min(project_role.project.end_date, latest_position.end_date) if project_role.project.end_date else latest_position.end_date
                     
-                    _logger.info(f"Automatically closing ProjectRole: {project_role} for Person: {person} with end_date: {end_date}")
+                    # Ids only: ProjectRole.__str__ names the project and the person.
+                    _logger.info(f"Automatically closing ProjectRole: {project_role.pk} "
+                                 f"(Project: {project_role.project_id}) for Person: {person.pk} "
+                                 f"with end_date: {end_date}")
                     
                     # Update end_date of the ProjectRole
                     project_role.end_date = end_date

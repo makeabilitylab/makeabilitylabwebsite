@@ -156,6 +156,53 @@ class ProjectListingVisibilityTests(DatabaseTestCase):
         response = self.client.get(reverse("website:projects"))
         self.assertContains(response, "Visible Done")
 
+    def test_private_and_null_completed_projects_hidden(self):
+        """The Past section is built by its own queryset (past_projects), so it
+        needs its own check: a finished project that is private or a legacy
+        NULL is not listed, while a visible finished one in the same response
+        is."""
+        self._make_listed_project(
+            "Visible Done", is_visible=True, end_date=date(2021, 1, 1))
+        for label, value in (("private", False), ("null", None)):
+            with self.subTest(visibility=label):
+                name = f"Zqxdone {label}"
+                project = self._make_listed_project(
+                    name, is_visible=True, end_date=date(2021, 1, 1))
+                Project.objects.filter(pk=project.pk).update(is_visible=value)
+                response = self.client.get(reverse("website:projects"))
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, "Visible Done")
+                self.assertNotContains(response, name)
+                self.assertNotContains(response, project.short_name)
+                self.assertNotIn(project, response.context["past_projects"])
+
+
+class LandingPageProjectVisibilityTests(DatabaseTestCase):
+    """The landing page's "recent projects" grid shows only is_visible=True
+    projects. It is queried in website/views/index.py, separately from the
+    gallery, so the gallery tests above do not cover it."""
+
+    def _make_active_project(self, name):
+        return self.make_project(
+            name=name, with_thumbnail=True, is_visible=True,
+            start_date=date(2020, 1, 1),
+        )
+
+    def test_private_and_null_active_projects_hidden_from_landing_page(self):
+        visible = self._make_active_project("Visible Landing")
+        for label, value in (("private", False), ("null", None)):
+            with self.subTest(visibility=label):
+                name = f"Zqxlanding {label}"
+                project = self._make_active_project(name)
+                Project.objects.filter(pk=project.pk).update(is_visible=value)
+                response = self.client.get(reverse("website:index"))
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, "Visible Landing")
+                self.assertIn(visible, response.context["projects"])
+                self.assertNotContains(response, name)
+                self.assertNotContains(response, project.short_name)
+                self.assertNotIn(project, response.context["projects"])
+
 
 class IndividualProjectPageVisibilityTests(DatabaseTestCase):
     """
@@ -185,6 +232,65 @@ class IndividualProjectPageVisibilityTests(DatabaseTestCase):
             reverse("website:project", kwargs={"project_name": project.short_name})
         )
         self.assertEqual(response.status_code, 200)
+        # A preview of a private project is kept out of every cache.
+        self.assertIn("no-store", response["Cache-Control"])
+
+    def test_hidden_unknown_and_hidden_alias_raise_the_same_404(self):
+        """Every not-found project page raises Http404 with the same message."""
+        from django.contrib.auth.models import AnonymousUser
+        from django.http import Http404
+        from django.test import RequestFactory
+
+        from website.models import ProjectAlias
+        from website.views.project import project as project_view
+
+        hidden = self._make_project(is_visible=False)
+        ProjectAlias.objects.create(slug="stealtholdname", project=hidden)
+        legacy = self.make_project(name="Legacy Message", short_name="legacymessage")
+        _set_legacy_null(legacy)
+        ProjectAlias.objects.create(slug="legacyoldname", project=legacy)
+
+        messages = {}
+        for label, slug in (("hidden", hidden.short_name),
+                            ("unknown", "nosuchprojectanywhere"),
+                            ("hidden alias", "stealtholdname"),
+                            ("null", legacy.short_name),
+                            ("null alias", "legacyoldname")):
+            request = RequestFactory().get(f"/project/{slug}/")
+            request.user = AnonymousUser()
+            with self.assertRaises(Http404, msg=label) as ctx:
+                project_view(request, slug)
+            messages[label] = str(ctx.exception)
+
+        self.assertEqual(len(set(messages.values())), 1, messages)
+
+    def test_hidden_null_alias_and_unknown_404s_have_the_same_headers(self):
+        """Through the full middleware stack, every not-found project page has
+        the same status, headers and cookie names, under both URL prefixes."""
+        from website.models import ProjectAlias
+
+        hidden = self._make_project(is_visible=False)
+        ProjectAlias.objects.create(slug="stealtholdname", project=hidden)
+        legacy = self.make_project(name="Legacy Page", short_name="legacypage")
+        _set_legacy_null(legacy)
+        ProjectAlias.objects.create(slug="legacyoldpage", project=legacy)
+
+        def status_and_headers(url):
+            response = self.client.get(url)
+            headers = {k: v for k, v in response.items() if k != "Content-Length"}
+            # Cookies are not in items(); compare their names (values and
+            # expiry differ between requests).
+            return response.status_code, headers, sorted(response.cookies.keys())
+
+        for prefix in ("project", "projects"):
+            unknown = status_and_headers(f"/{prefix}/nosuchprojectanywhere/")
+            self.assertEqual(unknown[0], 404)
+            for label, slug in (("hidden", hidden.short_name),
+                                ("null", legacy.short_name),
+                                ("hidden alias", "stealtholdname"),
+                                ("null alias", "legacyoldpage")):
+                with self.subTest(prefix=prefix, case=label):
+                    self.assertEqual(status_and_headers(f"/{prefix}/{slug}/"), unknown)
 
     def test_visible_project_200_for_anonymous(self):
         project = self._make_project(is_visible=True)
@@ -192,6 +298,8 @@ class IndividualProjectPageVisibilityTests(DatabaseTestCase):
             reverse("website:project", kwargs={"project_name": project.short_name})
         )
         self.assertEqual(response.status_code, 200)
+        # Never-cache is only for staff previews of private projects.
+        self.assertNotIn("no-store", response.get("Cache-Control", ""))
 
 
 # --- Secondary surfaces: nothing should mention a private project --------
@@ -257,6 +365,23 @@ class LandingBannerVisibilityTests(DatabaseTestCase):
         self.assertIn(projectless_banner, returned)
         self.assertNotIn(private_banner, returned)
 
+    def test_null_visibility_project_banners_excluded(self):
+        """A legacy NULL is not public: neither the favorite query nor the
+        fill-up query may return a banner on such a project."""
+        from website.models import Banner
+        from website.views.index import get_landing_page_banners
+
+        legacy = self.make_project(name="Banner Legacy Null")
+        _set_legacy_null(legacy)
+        favorite = Banner.objects.create(
+            title="Legacy Favorite", landing_page=True, favorite=True, project=legacy)
+        non_favorite = Banner.objects.create(
+            title="Legacy Other", landing_page=True, favorite=False, project=legacy)
+
+        returned = set(get_landing_page_banners(10))
+        self.assertNotIn(favorite, returned)
+        self.assertNotIn(non_favorite, returned)
+
 
 class ProjectListingUmbrellaFilterVisibilityTests(DatabaseTestCase):
     """The umbrella filter counts/names only publicly-visible projects."""
@@ -297,3 +422,151 @@ class NewsItemRelatedProjectsVisibilityTests(DatabaseTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "News Visible Proj")
         self.assertNotContains(response, "News Private Proj")
+
+
+class RelatedProjectsVisibilityTests(DatabaseTestCase):
+    """
+    The related-project model methods return publicly visible projects only.
+
+    The project page used to drop hidden candidates with a Python-side filter
+    after the query; the filter now lives in the queryset, so a new caller of
+    these methods can't leak a private or NULL project by forgetting it.
+    """
+
+    def setUp(self):
+        self.main = self.make_project(name="Main Proj", is_visible=True,
+                                      start_date=date(2020, 1, 1))
+        self.visible = self.make_project(name="Rel Visible", is_visible=True,
+                                         start_date=date(2020, 1, 1))
+        self.private = self.make_project(name="Rel Private", is_visible=False,
+                                         start_date=date(2020, 1, 1))
+        self.null = self.make_project(name="Rel Null", is_visible=True,
+                                      start_date=date(2020, 1, 1))
+        _set_legacy_null(self.null)
+        self.related = [self.visible, self.private, self.null]
+
+    def _names(self, queryset):
+        return sorted(p.name for p in queryset)
+
+    def test_by_umbrella_any_and_all(self):
+        from website.models import ProjectUmbrella
+        umbrella = ProjectUmbrella.objects.create(name="Umb", short_name="umb")
+        for project in [self.main, *self.related]:
+            project.project_umbrellas.add(umbrella)
+        for match_all in (True, False):
+            with self.subTest(match_all_umbrellas=match_all):
+                self.assertEqual(
+                    self._names(self.main.get_related_projects_by_umbrella(
+                        match_all_umbrellas=match_all)),
+                    ["Rel Visible"])
+
+    def test_by_publication(self):
+        pub = self.make_publication(title="Shared Pub")
+        pub.projects.add(self.main, *self.related)
+        self.assertEqual(self._names(self.main.get_related_projects_by_pub()),
+                         ["Rel Visible"])
+
+    def test_by_grant(self):
+        from website.models import Grant, Sponsor
+        sponsor = Sponsor.objects.create(name="Sponsor", short_name="spon")
+        grant = Grant.objects.create(title="Shared Grant", sponsor=sponsor,
+                                     date=date(2020, 1, 1))
+        grant.projects.add(self.main, *self.related)
+        self.assertEqual(self._names(self.main.get_related_projects_by_grant()),
+                         ["Rel Visible"])
+
+
+class ProjectActivityCheckVisibilityTests(DatabaseTestCase):
+    """
+    The Data Health project-activity check lists publicly visible projects
+    only: hidden projects don't show a public Active/Past status, so they
+    need no end date or "Keep active" decision.
+    """
+
+    def test_private_and_null_projects_not_listed(self):
+        from website.admin.data_health.checks.project_activity import (
+            ProjectActivityCheck,
+        )
+        # No start date and no activity: each would be a "no activity signal"
+        # row if the check looked at it.
+        self.make_project(name="Check Visible", is_visible=True)
+        self.make_project(name="Check Private", is_visible=False)
+        null = self.make_project(name="Check Null", is_visible=True)
+        _set_legacy_null(null)
+
+        names = sorted(row["name"] for row in ProjectActivityCheck().get_rows())
+        self.assertEqual(names, ["Check Visible"])
+
+
+class RelatedProjectsDistinctTests(DatabaseTestCase):
+    """A project sharing several publications or grants is listed once."""
+
+    def setUp(self):
+        self.main = self.make_project(name="Dup Main", is_visible=True)
+        self.other = self.make_project(name="Dup Other", is_visible=True)
+
+    def test_by_publication_lists_each_project_once(self):
+        for title in ("Shared One", "Shared Two"):
+            self.make_publication(title=title).projects.add(self.main, self.other)
+        related = list(self.main.get_related_projects_by_pub())
+        self.assertEqual(related, [self.other])
+
+    def test_by_grant_lists_each_project_once(self):
+        from website.models import Grant, Sponsor
+        sponsor = Sponsor.objects.create(name="Dup Sponsor", short_name="dupspon")
+        for title in ("Grant One", "Grant Two"):
+            grant = Grant.objects.create(title=title, sponsor=sponsor,
+                                         date=date(2020, 1, 1))
+            grant.projects.add(self.main, self.other)
+        related = list(self.main.get_related_projects_by_grant())
+        self.assertEqual(related, [self.other])
+
+
+class SitemapLastmodVisibilityTests(DatabaseTestCase):
+    """
+    The sitemap's ``<lastmod>`` for the project listing and the home page
+    comes from publicly visible projects only, so editing a private project
+    doesn't change a public date.
+    """
+
+    def test_private_and_null_project_edits_do_not_move_lastmod(self):
+        from website.sitemaps import StaticViewSitemap
+        visible = self.make_project(name="Map Visible", is_visible=True)
+        private = self.make_project(name="Map Private", is_visible=False)
+        null = self.make_project(name="Map Null", is_visible=True)
+        _set_legacy_null(null)
+        # `updated` is auto_now, so set the dates directly.
+        Project.objects.filter(pk=visible.pk).update(updated=date(2020, 1, 1))
+        Project.objects.filter(pk__in=[private.pk, null.pk]).update(
+            updated=date(2025, 6, 1))
+
+        sitemap = StaticViewSitemap()
+        self.assertEqual(sitemap.lastmod("website:projects"), date(2020, 1, 1))
+        self.assertEqual(sitemap.lastmod("website:index"), date(2020, 1, 1))
+
+
+class NewsRelatedNewsVisibilityTests(DatabaseTestCase):
+    """A private project doesn't link news items in the news page's sidebar."""
+
+    def test_news_linked_only_by_private_project_not_suggested(self):
+        private = self.make_project(name="Side Private", is_visible=False)
+        visible = self.make_project(name="Side Visible", is_visible=True)
+        news = self.make_news_item(title="Main Story")
+        news.project.add(private, visible)
+        # Fill the "recent lab news" slots so the sibling can only appear
+        # through the related-project lookup.
+        from website.views.news_item import MAX_RECENT_MAKEABILITY_LAB_NEWS
+        for i in range(MAX_RECENT_MAKEABILITY_LAB_NEWS):
+            self.make_news_item(title=f"Newer {i}", date=date(2026, 1, 1))
+        sibling = self.make_news_item(title="Sibling Story", date=date(2019, 1, 1))
+        sibling.project.add(private)
+        # Positive control: news shared through a visible project is suggested.
+        cousin = self.make_news_item(title="Cousin Story", date=date(2019, 1, 1))
+        cousin.project.add(visible)
+
+        response = self.client.get(
+            reverse("website:news_item_by_id", kwargs={"id": news.id}))
+        self.assertEqual(response.status_code, 200)
+        suggested = list(response.context["recent_news_about_projects_mentioned"])
+        self.assertIn(cousin, suggested)
+        self.assertNotIn(sibling, suggested)

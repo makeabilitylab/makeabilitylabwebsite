@@ -9,6 +9,7 @@ from django.shortcuts import render, redirect
 from operator import attrgetter
 from django.template.loader import render_to_string
 from django.http import HttpResponse, Http404
+from django.utils.cache import add_never_cache_headers
 
 from django.db.models import Q, F
 
@@ -19,6 +20,10 @@ import logging
 
 # This retrieves a Python logging instance (or creates it)
 _logger = logging.getLogger(__name__)
+
+# The one 404 message for a project slug that is not shown (unknown, private,
+# or retired from a private project). Keep it identical; a test pins it.
+_PROJECT_NOT_FOUND = "Project not found"
 
 def redirect_project(request, project_name):
     """
@@ -34,6 +39,10 @@ def project(request, project_name):
     func_start_time = time.perf_counter()
     _logger.debug(f"Starting views/project {project_name} at {func_start_time:0.4f}")
 
+    # Read the user here, on every path, so that every not-found response
+    # carries the same headers. Do not move this into the branches below.
+    is_staff = request.user.is_staff
+
     # Resolve the slug to a live project. On a miss, fall back to the retired-slug
     # table (ProjectAlias) and 301-redirect renamed projects to their current URL
     # (#944) rather than 404ing. A live project always wins over an alias.
@@ -44,12 +53,21 @@ def project(request, project_name):
                  .filter(slug__iexact=project_name)
                  .select_related('project')
                  .first())
-        if alias:
+        # Redirect only where the target is viewable: a public project, or any
+        # project for staff (who can preview private ones, #1300). Otherwise the
+        # retired slug is handled like an unknown one.
+        if alias and (alias.project.is_visible or is_staff):
             # Permanent redirect so search engines consolidate the old URL onto the
             # canonical singular /project/<short_name>/ (reverse resolves to it).
-            return redirect(reverse('website:project', args=[alias.project.short_name]),
-                            permanent=True)
-        raise Http404("Project not found")
+            # A staff-only redirect to a private project is temporary and
+            # uncacheable, so a browser can't replay it after logout.
+            if alias.project.is_visible:
+                return redirect(reverse('website:project', args=[alias.project.short_name]),
+                                permanent=True)
+            response = redirect(reverse('website:project', args=[alias.project.short_name]))
+            add_never_cache_headers(response)
+            return response
+        raise Http404(_PROJECT_NOT_FOUND)
     except Project.MultipleObjectsReturned:
         # short_name uniqueness is enforced case-insensitively in Project.clean()
         # (#1156), so this should be unreachable. Fail with a clean 404 rather than
@@ -61,9 +79,9 @@ def project(request, project_name):
 
     # Private projects (is_visible False/None) are hidden from the public but
     # remain previewable by logged-in staff so they can build a project before
-    # going live (#1300).
-    if not project.is_visible and not request.user.is_staff:
-        raise Http404("Project is not available")
+    # going live (#1300). Same 404 as an unknown slug (see _PROJECT_NOT_FOUND).
+    if not project.is_visible and not is_staff:
+        raise Http404(_PROJECT_NOT_FOUND)
 
     all_banners = project.banner_set.displayable()  # see Banner.objects.displayable (#1468)
     displayed_banners = ml_utils.choose_banners(all_banners)
@@ -137,9 +155,10 @@ def project(request, project_name):
     # Get all candidates first
     related_project_candidates = project.get_related_projects_by_umbrella(match_all_umbrellas=True)
     
-    # Only surface related projects that are publicly visible (#1300) and have a
-    # thumbnail (the related-project cards render gallery_image).
-    related_projects = [p for p in related_project_candidates if p.is_visible and p.gallery_image][:5]
+    # The model method already leaves out projects that aren't publicly visible
+    # (#1300); also require a thumbnail, since the related-project cards render
+    # gallery_image.
+    related_projects = [p for p in related_project_candidates if p.gallery_image][:5]
 
     # related_projects_by_pub = project.get_related_projects_by_pub()
     # _logger.debug(f"Related projects by publication: {related_projects_by_pub}")
@@ -194,6 +213,10 @@ def project(request, project_name):
     # a context dictionary and returns an HttpResponse object with that rendered text.
     # See: https://docs.djangoproject.com/en/4.0/topics/http/shortcuts/#render
     render_response = render(request, 'website/project.html', context)
+    if not project.is_visible:
+        # Only staff get here (see the check above): keep the preview of a
+        # private project out of every cache.
+        add_never_cache_headers(render_response)
 
     func_end_time = time.perf_counter()
     _logger.debug(f"Prepared '{project.name}' in {func_end_time - func_start_time:0.4f} seconds")

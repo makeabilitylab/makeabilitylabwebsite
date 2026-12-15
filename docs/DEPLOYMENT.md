@@ -10,12 +10,15 @@ This document covers the Makeability Lab website's production infrastructure, de
   - [Deployment Pipeline](#deployment-pipeline)
     - [Deploying to Test](#deploying-to-test)
     - [Deploying to Production](#deploying-to-production)
+    - [What a Deploy Restarts](#what-a-deploy-restarts)
     - [Verifying Deployment](#verifying-deployment)
+    - [Rolling Back](#rolling-back)
   - [Versioning](#versioning)
     - [Creating a Release](#creating-a-release)
   - [Server Configuration](#server-configuration)
     - [Configuration File](#configuration-file)
     - [Environment Variables](#environment-variables)
+    - [Static Files (CSS, JS, images)](#static-files-css-js-images)
     - [Static Files vs. Dynamic Requests (Apache routing)](#static-files-vs-dynamic-requests-apache-routing)
     - [Search Engine Indexing (Sitemap & Google Search Console)](#search-engine-indexing-sitemap--google-search-console)
   - [Debugging \& Logging](#debugging--logging)
@@ -74,6 +77,22 @@ git tag 2.1.0
 git push --tags
 ```
 
+### What a Deploy Restarts
+
+The last step of both workflows is `docker compose up -d --force-recreate`, which
+replaces all three containers: the site, Postgres and the backup sidecar. The flag
+is needed because `docker compose` runs podman-compose on these hosts, and its plain
+`up -d` keeps the old containers when only the image was rebuilt.
+
+- The site is down from that step until startup finishes. podman-compose removes
+  the old containers before it creates the new ones, so if creating or starting
+  them fails, nothing is serving until a later deploy succeeds. The image build and
+  the Preflight check run earlier, while the old site is still up.
+- Postgres restarts too, so startup runs `wait_for_db` before the schema steps. It
+  waits about 60 seconds at most, then startup continues anyway. If `debug.log` says
+  `wait_for_db: Database not reachable`, the migrations were probably skipped:
+  re-run the deploy workflow once the database is up.
+
 ### Verifying Deployment
 
 Confirm the deployment succeeded with `/version.json`, which reports the running
@@ -84,12 +103,28 @@ build (the `/logs/buildlog.txt` URL this section used to point at now 404s — s
 curl -s https://makeabilitylab-test.cs.washington.edu/version.json | python3 -m json.tool
 ```
 
-Match `git_sha` against the commit you pushed — **not `built_at`**, which has read
-fresh while the host served stale code. On the servers `git_sha` is the full
-40-character commit SHA, passed in by the deploy workflow as `ML_GIT_SHA`
-(#1459). Elsewhere it is the short SHA. Compare by prefix. `built_at` is the
-container's start time. The build log is the workflow run's log
+- `git_sha` is the commit the running container was started from. On the servers it
+  is the full 40-character SHA, passed in by the deploy workflow as `ML_GIT_SHA` and
+  exported by the entrypoint (#1459); elsewhere it is the short SHA, so compare by
+  prefix. Because the environment is fixed when the container is created, an old
+  container that restarts on a newer checkout still reports its own deploy's SHA.
+- `version` shows which checkout the running process loaded. The code is bind-mounted,
+  so an old image that restarts after the checkout changed shows the new version too.
+- `static_manifest_hash` shows which static files are live. It comes from inside the
+  image and should equal the hash on the `PREFLIGHT OK` line of that deploy's log.
+
+If a CSS, JS or image file changed, a matching hash also proves that the new image is
+running. `static_serving` should read `"app"`; `"legacy: ..."` means an old image is
+running the new checkout. **`built_at` proves nothing**: it is the container's start
+time, and it has read fresh while the host served stale code. The build log is the
+workflow run's log
 in the repository's GitHub Actions tab (`gh run list --workflow=deploycse-test.yml`).
+
+### Rolling Back
+
+Revert the merge commit on `master` and push: that deploys the previous code to the
+test server, static files included, because they are part of the image. If a tagged
+release is bad, tag the revert. Nothing on the servers has to be changed by hand.
 
 ### Image dependency: ffmpeg (banner videos, #1468)
 
@@ -106,7 +141,7 @@ is rebuilt. Locally, rebuild with `./run-docker-local-dev.sh --build`.
 
 After a deploy that changes this, check on the test server before tagging:
 
-- `/version.json` shows the new `git_sha` and `"ffmpeg": true`;
+- `/version.json` shows the new version and `"ffmpeg": true`;
 - in `/admin`, upload a banner video: the banner list's **Video** column reads
   `converting…`, then the converted size (reload to see it change);
 - uploads of about 100, 200 and 250 MB succeed through the CSE proxy (its body
@@ -146,7 +181,7 @@ View current and past versions on the [Releases page](https://github.com/makeabi
    git push --tags
    ```
 
-5. Verify the deploy landed via [`/version.json`](https://makeabilitylab.cs.washington.edu/version.json) — check `git_sha`, not `built_at`
+5. Verify the deploy landed via [`/version.json`](https://makeabilitylab.cs.washington.edu/version.json), as described in [Verifying Deployment](#verifying-deployment)
 
 ## Server Configuration
 
@@ -173,7 +208,9 @@ Both deploy workflows run a **preflight** step (`scripts/preflight_settings.py`)
 that loads the settings in a throwaway container before replacing the running
 site. A config that fails this check turns the deploy job red, with the reason
 in that run's GitHub Actions log. The log is public, so the reason names the
-setting and the kind of error but never shows a value.
+setting and the kind of error but never shows a value. The same step checks
+that the new image has its static files (see
+[Static Files](#static-files-css-js-images)).
 
 When the preflight fails, the running container is not replaced and normally
 keeps answering. It is, however, already running on top of the new checkout, so
@@ -188,6 +225,20 @@ check a server's file from `recycle` without printing the key:
 grep -cE '^(SECRET_KEY|ALLOWED_HOSTS) *[=:]' /cse/web/research/makelab/secret/config.ini       # expect 2
 grep -cE '^(SECRET_KEY|ALLOWED_HOSTS) *[=:]' /cse/web/research/makelab/secret/config-test.ini  # expect 2
 ```
+
+**`DEBUG` is always off on the servers.** When `DJANGO_ENV` is `PROD` or `TEST`,
+`resolve_debug()` in `settings.py` returns False and ignores any `DEBUG` option in
+`config.ini`, so the test site behaves like production: branded 404 and 500
+pages, no browsable API, no debug toolbar, and the file log at INFO. Tracebacks
+of server errors are in `debug.log` (read it over SSH, below).
+
+**Google Analytics loads on production only**, gated on `DJANGO_ENV=PROD` (the
+`google_analytics` context processor), not on `DEBUG`, so test-site, local and CI
+traffic is never counted. `docker-compose.yml` defaults `DJANGO_ENV` to `TEST`,
+so a production container started without the variable would silently drop the
+tag, and Search Console ownership rests on it (see below). After a production
+deploy, check that `/version.json` reports `"environment": "PROD"` and that a
+page's source contains `googletagmanager`.
 
 ### Environment Variables
 
@@ -209,9 +260,25 @@ docker-compose -f docker-compose-local-dev.yml up -d website
 
 `docker-compose restart` does not re-read the environment, so use `up -d`; `unset` the variable and run `up -d website` again to turn the rule back off. Don't put it in a `.env` file: `.env` is not gitignored in this repo.
 
+### Static Files (CSS, JS, images)
+
+The app serves these itself (#1528), so each deploy carries the files that match its code:
+
+1. The `Dockerfile` runs `collectstatic` while building the image, into `/staticfiles`. Every file is kept under its own name and under a content-hashed one, plus gzipped copies.
+2. The preflight fails the deploy if that folder has no usable manifest (`staticfiles.json`) or WhiteNoise isn't installed. It doesn't compare the files with the checkout: the image is built from the checkout one step earlier, and a failed build stops the deploy.
+3. WhiteNoise (inside Gunicorn) serves the folder at `/assets/`. Pages link to the hashed names, which browsers cache for good; a changed file gets a new name.
+
+Things to know:
+
+- **A stylesheet that references a missing file fails the build**, and with it the deploy, while the old site keeps running. The error names the stylesheet and the file. Django also rewrites `url()` inside CSS comments, so a made-up path in a comment fails the build as well.
+- **`/static/` is not ours any more.** On both servers Apache answers it from an old folder that deploys don't update. Nothing on the site should link there. It is still the fallback when an old image runs a newer checkout (`static_serving: "legacy: ..."`), so leave the alias in place.
+- **After a deploy, a tab that was already open** can request a hashed file that no longer exists and get a 404 until it is reloaded. So can another site that stored an image's hashed URL, such as a link preview, once that image changes.
+- **Disk:** the collected files add about 34 MB to each image built from a changed checkout, and the deploys don't remove old images.
+- The list of collected files is public at `/assets/staticfiles.json`.
+
 ### Static Files vs. Dynamic Requests (Apache routing)
 
-On both servers, Apache sits in front of the Django container. It serves any URL that maps to a **real file** directly, and only **proxies to Django** (over plain HTTP) for paths that have no matching file. This has a few non-obvious consequences:
+On both servers, Apache sits in front of the Django container. It serves `/media/` (except `/media/publications/`, which Django answers), `/static/` (an old copy, see above) and any URL that maps to a **real file** directly, and **proxies to Django** (over plain HTTP) everything else, `/assets/` included. This has a few non-obvious consequences:
 
 - **`/robots.txt` is a static file** — it is the top-level [`robots.txt`](../robots.txt) committed in the repo root, served by Apache from the project checkout. To change crawler rules or the advertised sitemap, edit that file and deploy. A Django view/route for `/robots.txt` would be dead code on the servers (it only runs under local `runserver`, which diverges from production).
 - **`/sitemap.xml` is dynamic** — no such file exists, so Apache proxies it to Django's `django.contrib.sitemaps` (see `website/sitemaps.py`), which builds the XML from the database on each request.
@@ -269,7 +336,7 @@ which we can't SSH into.
 
 | Log | Description | Where to find it |
 |-----|-------------|------------------|
-| `debug.log` | Django application logs | **On the shared filesystem** — read via SSH (see below). Rotated `debug.log.1` … `.6` sit alongside it. |
+| `debug.log` | Django application logs | **On the shared filesystem** — read via SSH (see below). A single file: no rotated copies are kept (see "Log size and rollover" below). |
 | `buildlog.txt` | Deployment build output | **Not on the shared filesystem** (so *not* under `www/`). It lives on the Docker host and is emailed to maintainers on every push — **that email is the only copy you can get.** |
 | `httpd-access.log` | HTTP request logs | On the Docker host — **not reachable**; ask UW CSE IT if you need it. |
 | `httpd-error.log` | HTTP error logs | On the Docker host — **not reachable**; ask UW CSE IT if you need it. |
@@ -288,8 +355,29 @@ out to the shared CSE filesystem — it's what makes `debug.log` readable over S
 `/cse/web/research/makelab/www/debug.log` (prod) and `www-test/debug.log` (test).
 
 Note that `MEDIA_ROOT` is a **web-served** tree, so keep the log conservative:
-we log at INFO rather than DEBUG whenever `DEBUG` is off, and nothing personal or
-sensitive should ever be written to it.
+we log at INFO rather than DEBUG whenever `DEBUG` is off (always, on both
+servers), and nothing personal or sensitive should ever be written to it. Log
+database ids rather than names.
+
+#### Log size and rollover
+
+The log is **one file with no rotated copies** (`backupCount=0` in
+`_file_log_handler`). It lives in the web-served media tree, so it is kept to
+one file under one fixed name. When `debug.log` reaches 30 MiB the concurrent
+handler truncates it in place and starts again. That means each rollover drops
+the whole history at once (retained history now cycles between 0 and 30 MiB,
+where six 5 MiB copies used to keep it between 30 and 35 MiB): if you need
+older records, copy the file off over SSH before it fills. (Under the degraded
+stdlib fallback, `log_rotation: "RotatingFileHandler"` on `/version.json`, the
+file never rolls over and keeps growing.)
+
+Earlier configurations kept six copies, `debug.log.1` to `debug.log.6`. The
+`tidy_rotated_logs` management command, run first in `docker-entrypoint.sh` on
+every container start, **deletes** any `debug.log.<n>` it finds next to
+`debug.log`. It touches nothing else, reports only counts, and never stops the
+container from starting; a file it cannot remove is reported as a WARNING in
+`debug.log`. To keep the old copies, copy them off the shared filesystem over
+SSH before deploying.
 
 - **`ML_LOG_DIR`** is an optional environment override for hosts that don't use
   `/code`. It is **not set** on prod, test, or local dev, and shouldn't need to
@@ -317,11 +405,10 @@ both the flag and that records are actually landing on disk:
 HOST=https://makeabilitylab-test.cs.washington.edu   # or the prod host
 curl -s $HOST/version.json | python3 -m json.tool
 # expect: "log_to_file": true, "log_file": "/code/media/debug.log",
-#         and a "git_sha" matching the commit you pushed
 ```
 
-Match `git_sha` — **not `built_at`**, which has shown fresh on a stuck auto-deploy
-serving stale code. Then confirm records are really being written (this has to be
+First make sure this is the new build ([Verifying Deployment](#verifying-deployment)).
+Then confirm records are really being written (this has to be
 SSH; there is no web path to the log):
 
 ```bash
@@ -330,10 +417,8 @@ ls -l /cse/web/research/makelab/www-test/debug.log     # www/ for prod
 tail -5 /cse/web/research/makelab/www-test/debug.log   # timestamps after the deploy
 ```
 
-The log rotates at 5 MB, so check `debug.log.1` too when hunting a container-start
-sequence. Rotation is currently unreliable under multiple Gunicorn workers — see
-issue #1439 — so a rotated file may be much smaller than 5 MB and may be missing
-records.
+There is only the one file. If it reached 30 MiB around the deploy, it was
+truncated and the start of the container-start sequence may be gone.
 
 ### Reading `debug.log` over SSH
 
@@ -357,7 +442,7 @@ on the hosts that run the stack.
    cd /cse/web/research/makelab/www
    ```
 
-3. View recent log entries (a rotated `debug.log.1` may also be present):
+3. View recent log entries:
 
    ```bash
    # Last 100 lines

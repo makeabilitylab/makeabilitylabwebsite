@@ -55,7 +55,7 @@ psycopg2==2.9.13
 # -----------------------------------------------------------------------------
 # Django Debug Toolbar - useful for debugging queries, templates, etc.
 # See: https://django-debug-toolbar.readthedocs.io/en/latest/
-django-debug-toolbar==8.0.0
+django-debug-toolbar==9.0.0
 
 # Django REST Framework - for API endpoints
 # See: https://www.django-rest-framework.org/
@@ -66,12 +66,12 @@ djangorestframework==3.18.3
 # -----------------------------------------------------------------------------
 # Wand - ImageMagick binding for Python, used for PDF thumbnails
 # See: https://pypi.org/project/Wand/
-wand==0.6.13
+wand==0.7.3
 
 # pypdf - pure-Python PDF library, used to auto-count a publication's pages
 # (issue #1298) by reading the PDF's page tree directly (no rendering).
 # See: https://pypi.org/project/pypdf/
-pypdf==7.2.0
+pypdf==7.3.1
 
 # Pillow - Python Imaging Library fork, for image manipulation
 # Note: Pillow 10.0+ dropped Python 3.7 support; 11.0+ dropped Python 3.8
@@ -113,7 +113,7 @@ django-sortedm2m==4.1.0
 # server-side HTML sanitization derived from the enabled editor extensions
 # (ProseEditorField(..., sanitize=True) on website/models/news.py).
 # See: https://pypi.org/project/django-prose-editor/
-django-prose-editor[sanitize]==0.30.0
+django-prose-editor[sanitize]==0.32.0
 
 
 # django-axes - throttles failed /admin logins: after AXES_FAILURE_LIMIT wrong
@@ -132,13 +132,19 @@ django-axes==9.1.0
 # security audits or performance tests"). See issue #1034.
 #
 # Gunicorn runs inside the same container behind UW CSE's Apache reverse proxy
-# (Apache still serves /static/ and /media/ directly and proxies dynamic
-# requests to 127.0.0.1:8571 -> container :8000), so this swap is contained to
+# (Apache still serves /media/ directly and proxies everything else, /assets/
+# included, to 127.0.0.1:8571 -> container :8000), so this swap is contained to
 # the container and ships via the normal push-to-deploy path -- no Apache or
 # UW CSE IT changes required. Worker count and request timeout are tunable via
 # the GUNICORN_WORKERS / GUNICORN_TIMEOUT env vars in docker-entrypoint.sh.
 # See: https://docs.djangoproject.com/en/5.2/howto/deployment/wsgi/gunicorn/
 gunicorn==27.0.1
+
+# WhiteNoise - serves the collected CSS, JS and images at /assets/ from Gunicorn,
+# under content-hashed names that browsers can cache forever (issue #1528).
+# Configured in settings.py; pure Python with no dependencies.
+# See: https://whitenoise.readthedocs.io/
+whitenoise==6.12.0
 
 # concurrent-log-handler - multiprocess-safe rotating file log handler, used by
 # LOGGING['handlers']['file'] in settings.py. Gunicorn's 3 workers each open the
@@ -177,7 +183,7 @@ django-js-asset==5.0.0      # django-prose-editor 0.28+ requires >=5 (and 0.26 b
 nh3==0.3.8                  # django-prose-editor[sanitize]; the News HTML sanitizer, so never let it float
 portalocker==4.4.2          # concurrent-log-handler
 packaging==26.4             # gunicorn
-cryptography==51.0.0        # pypdf uses it to open AES-encrypted PDFs (optional dep, so nothing pulls it in for us: keep the pin)
+cryptography==51.0.1        # pypdf uses it to open AES-encrypted PDFs (optional dep, so nothing pulls it in for us: keep the pin)
 cffi==2.1.1                 # cryptography
 pycparser==3.12             # cffi
 #
