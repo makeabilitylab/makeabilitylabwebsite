@@ -125,7 +125,9 @@ class Person(models.Model):
     first_name = models.CharField(max_length=40)
     middle_name = models.CharField(max_length=50, blank=True, null=True)
     last_name = models.CharField(max_length=50)
-    url_name = models.CharField(editable=False, max_length=50, default='placeholder')
+    # Never truncated: first name (40) + middle initial + last name (50) + a
+    # numeric suffix can exceed 50. 500 matches both servers' column (#1534).
+    url_name = models.CharField(editable=False, max_length=500, default='placeholder')
     email = models.EmailField(blank=True, null=True)
     
     # Website links
