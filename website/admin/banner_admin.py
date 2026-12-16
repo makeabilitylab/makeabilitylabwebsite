@@ -49,7 +49,8 @@ class BannerAdminForm(forms.ModelForm):
     web-ready MP4 of 10 MB or less. Until then the banner keeps its previous
     video (or shows its image).
 
-    Without ffmpeg (the checkout can be ahead of the image), an upload of 10 MB
+    Without ffmpeg (an image built without it, or a local checkout ahead of
+    the image), an upload of 10 MB
     or less is stored as ``video`` exactly as before, and a larger one is
     refused.
     """

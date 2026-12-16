@@ -34,8 +34,9 @@ RUN pip install --upgrade pip setuptools
 # - imagemagick: Image processing for thumbnails and conversions
 # - ghostscript: PDF processing (required by imagemagick for PDFs)
 # - sqlite3: Useful for debugging, though we use PostgreSQL in production
-# - git: lets docker-entrypoint.sh capture the deployed commit SHA into
-#        build-info.json for the /version/ endpoint (#1366)
+# - git: lets docker-entrypoint.sh read the commit SHA from a mounted
+#        checkout in local dev (#1366); server images get it from the
+#        ML_GIT_SHA build argument instead (#1533)
 # - ffmpeg: converts uploaded banner videos to a web-ready MP4 of at most
 #           10 MB (#1468). The package also provides ffprobe. It grows
 #           this layer by about 560 MB (132 MB -> 692 MB): apt counts 361 MB
@@ -90,8 +91,8 @@ COPY . /code/
 # image carries the static files that match its code, and a stylesheet that
 # references a missing file fails the build instead of shipping.
 #
-# /staticfiles is outside /code because the checkout is mounted over /code at
-# runtime. It stays owned by root: the app only reads it.
+# /staticfiles is outside /code because local dev mounts the checkout over
+# /code. It stays owned by root: the app only reads it.
 RUN python manage.py collectstatic --noinput \
     && chmod -R a+rX /staticfiles
 
@@ -99,17 +100,28 @@ RUN python manage.py collectstatic --noinput \
 # See: https://github.com/makeabilitylab/makeabilitylabwebsite/issues/974
 COPY imagemagick-policy.xml /etc/ImageMagick-6/policy.xml
 
-# Set ownership so the apache user can write to necessary directories
-# (migrations, media uploads, etc.)
+# /code stays owned by root, so the app can read its code but never change it
+# (#1533). The servers run this copy, not a mounted checkout, and the container
+# user reads it through the "other" permission bits it had in the checkout; the
+# deploy preflight fails before the swap if any file or folder isn't readable.
+# Everything the app writes goes to media/ (a mount) or the temp dir. There is
+# no `chmod -R` here on purpose: it would store a second copy of every file in
+# a new layer, as the old `chown -R apache /code` did.
 #
-# Note: On WSL2, you may still encounter permission errors. If so, ensure
-# you've run the chmod commands from CONTRIBUTING.md before building.
-RUN chown -R apache:apache /code/
+# Local dev mounts the checkout over /code, so its permissions are the host's.
 
 # Switch to non-root user for security.
 # All subsequent commands (and the running container) will use this user.
 USER apache
 
-# Start the application via the entrypoint script, which handles
-# migrations and starting the server.
+# The commit this image was built from, reported as git_sha by /version.json
+# (#1459, #1533). The deploy workflows pass it as a build argument (see
+# docker-compose.yml); .git is not copied into the image, so this is the only
+# place a server container learns its commit. Empty when built without the argument
+# (local dev), and the entrypoint then falls back to `git rev-parse`.
+ARG ML_GIT_SHA=""
+ENV ML_GIT_SHA="${ML_GIT_SHA}"
+
+# Start the application via the entrypoint script, which runs the startup
+# maintenance commands and starts the server.
 CMD ["/code/docker-entrypoint.sh"]

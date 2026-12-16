@@ -351,12 +351,12 @@ CSRF_TRUSTED_ORIGINS = csrf_trusted_origins(ALLOWED_HOSTS, DJANGO_ENV)
 # on /version.json (website/views/version.py) and a warning callout on the admin
 # dashboard (website/templates/admin/index.html).
 # Probed once, at import, so a missing package degrades the handler instead of
-# killing startup (see _file_log_handler). This matters because the container
-# bind-mounts the repo over /code while site-packages come from whenever the
-# image was last built: a branch switch or the window between the deploy
-# webhook's `git pull` and `docker compose build` can leave new settings.py
-# running against an older image. dictConfig raises ValueError ("Unable to
-# configure handler 'file'") on an unimportable class, and that aborts
+# killing startup (see _file_log_handler). This matters in local dev, where the
+# container mounts the repo over /code while site-packages come from whenever
+# the image was last built, so a branch switch can leave new settings.py running
+# against an older image. (Until #1533 the servers mounted the checkout too.)
+# dictConfig raises ValueError ("Unable to configure handler 'file'") on an
+# unimportable class, and that aborts
 # django.setup() — no NullHandler degrade, no /version.json, no admin callout.
 try:
     import concurrent_log_handler  # noqa: F401  (imported only to probe availability)
@@ -716,11 +716,11 @@ INSTALLED_APPS = [
 # Two ways it can be off, both reported to superusers on the admin dashboard
 # through LOGIN_THROTTLE:
 #
-# - The package is not importable. On the servers the checkout is updated before
-#   the image is rebuilt, so for a few minutes of every deploy that adds a
-#   package, the old image runs the new settings. A Gunicorn worker restarted in
-#   that window must still boot, so axes is wired in only when it is installed
-#   (same pattern as concurrent-log-handler in the LOGGING block).
+# - The package is not importable. In local dev the mounted checkout can be
+#   ahead of the image (and until #1533 the servers' checkout was, for a few
+#   minutes of every deploy that added a package). A worker must still boot,
+#   so axes is wired in only when it is installed (same pattern as
+#   concurrent-log-handler in the LOGGING block).
 # - ML_DISABLE_LOGIN_THROTTLE=true in the environment. This is the way back in
 #   when every superuser is locked out: the deploy workflows pass it from the
 #   repository variable DISABLE_LOGIN_THROTTLE, so no commit is needed.
@@ -933,8 +933,8 @@ MEDIA_URL = '/media/'
 # STATIC_URL under content-hashed names. So each deploy carries the CSS and JS
 # that match its code, and browsers fetch a file again only when it changes.
 #
-# - STATIC_ROOT is outside /code because the checkout is bind-mounted over /code,
-#   which would hide anything the image has there.
+# - STATIC_ROOT is outside /code because local dev mounts the checkout over
+#   /code, which would hide anything the image has there.
 # - STATIC_URL is not '/static/' because Apache answers that path on the servers
 #   itself, from an old folder that deploys don't update.
 # - With DEBUG on, `runserver` serves the files straight from the app folders, so

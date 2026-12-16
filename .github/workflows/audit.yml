@@ -91,7 +91,7 @@ jobs:
       # would, rather than a stale local layer.
       - name: Build the image
         id: build
-        run: docker build --pull -t makelab_image:audit .
+        run: docker build --pull --build-arg ML_GIT_SHA="$GITHUB_SHA" -t makelab_image:audit .
       # Fixed vulnerabilities at HIGH or CRITICAL, in OS and Python packages:
       # the ones a base-image refresh, an apt upgrade or a pin bump can remove.
       # Pinned by digest because this container gets the Docker socket; the tag
@@ -133,9 +133,11 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           test "${{ steps.trivy.outcome }}" = "success"
       # The deploy's preflight, run the way the servers run it: in the new image,
-      # with the checkout mounted over /code and a server-like config.ini. It
-      # fails when the image can't serve its own static files (#1528). The config
-      # is a throwaway: a random key, never used.
+      # as its own user, on the code copied into the image (no checkout mounted
+      # over /code, #1533), with a server-like config.ini. It fails when the
+      # image can't serve its own static files (#1528) or that user can't read
+      # its code (#1533). Then checks the build argument reached the image. The
+      # config is a throwaway: a random key, never used.
       # Last, so that a failure here doesn't skip the scan.
       - name: Preflight the image
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -143,6 +145,9 @@ jobs:
           printf '[Django]\nSECRET_KEY=%s\nALLOWED_HOSTS=makeabilitylab-test.cs.washington.edu\n' \
             "$(openssl rand -hex 32)" > "$RUNNER_TEMP/config.ini"
           chmod 644 "$RUNNER_TEMP/config.ini"
-          docker run --rm -e DJANGO_ENV=TEST -v "$PWD:/code" \
+          docker run --rm -e DJANGO_ENV=TEST \
             -v "$RUNNER_TEMP/config.ini:/code/config.ini:ro" \
             makelab_image:audit python scripts/preflight_settings.py
+          docker run --rm makelab_image:audit python -c \
+            'import os, sys; sys.exit(0 if sys.argv[1] and os.environ.get("ML_GIT_SHA") == sys.argv[1] else 1)' "$GITHUB_SHA"
+          echo "image carries this commit: pass"

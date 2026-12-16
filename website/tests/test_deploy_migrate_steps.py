@@ -33,10 +33,11 @@ def _index(lines, needle):
 class DeployWorkflowStepTests(SimpleTestCase):
     def test_steps_run_in_order(self):
         order = [
-            'docker compose build --pull website',
+            'docker compose build --pull --build-arg ML_GIT_SHA="$ML_GIT_SHA" website',
             'RUNNER_TRACKING_ID="" docker compose up -d db',
             'python scripts/preflight_settings.py',
             'python -c "import sys; sys.exit(42)"',
+            'sys.argv[1] and os.environ.get("ML_GIT_SHA") == sys.argv[1]',
             'manage.py wait_for_db --timeout 30',
             'manage.py migrate_safely',
             'docker compose up -d --force-recreate',
@@ -75,11 +76,34 @@ class DeployWorkflowStepTests(SimpleTestCase):
                 self.assertIn('|| status=$?', text)
                 self.assertIn('if [ "$status" -ne 42 ]; then', text)
 
-    def test_escape_hatch_gates_all_three_migrate_steps(self):
+    def test_escape_hatch_gates_all_four_migrate_steps(self):
         for name in DEPLOYS:
             with self.subTest(workflow=name):
                 text = (WORKFLOWS / name).read_text(encoding='utf-8')
-                self.assertEqual(text.count("if: vars.SKIP_DEPLOY_MIGRATE != 'true'"), 3)
+                self.assertEqual(text.count("if: vars.SKIP_DEPLOY_MIGRATE != 'true'"), 4)
+
+    def test_image_check_compares_the_baked_sha_with_this_commit(self):
+        """#1533: the one-off containers must run the image just built, with
+        this commit baked in. The SHA is an argument, never pasted into code."""
+        for name in DEPLOYS:
+            with self.subTest(workflow=name):
+                text = (WORKFLOWS / name).read_text(encoding='utf-8')
+                self.assertIn('ML_GIT_SHA: ${{ github.sha }}', text)
+                self.assertIn(
+                    "docker compose run --rm --no-deps -T website python -c 'import os, sys; "
+                    "sys.exit(0 if sys.argv[1] and os.environ.get(\"ML_GIT_SHA\") == sys.argv[1] else 1)' \"$ML_GIT_SHA\"",
+                    text)
+
+    def test_rehearsal_is_test_only_and_stops_before_the_swap(self):
+        """#1533: an opt-in abort after migrate, on -test only. Prod must never
+        have it: a stray repository variable would then break a prod deploy."""
+        self.assertNotIn('DEPLOY_REHEARSE_ABORT', (WORKFLOWS / 'deploycse.yml').read_text(encoding='utf-8'))
+        lines = _code_lines(WORKFLOWS / 'deploycse-test.yml')
+        step = _index(lines, "if: vars.DEPLOY_REHEARSE_ABORT == 'true'")
+        swap = _index(lines, 'docker compose up -d --force-recreate')
+        self.assertLess(_index(lines, 'manage.py migrate_safely'), step)
+        self.assertLess(step, swap)
+        self.assertIn('exit 1', [line.strip() for line in lines[step:swap]])
 
     def test_one_deploy_at_a_time_never_cancelled(self):
         for name, group in DEPLOYS.items():

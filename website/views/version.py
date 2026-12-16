@@ -11,10 +11,11 @@ start* by ``docker-entrypoint.sh``, never per request, and read in this order:
 
 1. The environment variables ``ML_GIT_SHA`` and ``ML_BUILT_AT``, which the
    entrypoint exports before starting Gunicorn, so all workers see one value.
-   On the servers the deploy workflow passes ``ML_GIT_SHA=${{ github.sha }}``
-   (the full 40-character SHA); otherwise the entrypoint uses
-   ``git rev-parse --short HEAD``. This is the path that works on the servers,
-   where the container user cannot write ``/code`` (#1459).
+   On the servers the image carries ``ML_GIT_SHA`` (the full 40-character
+   ``github.sha``, a build argument baked in by the Dockerfile, #1533);
+   otherwise the entrypoint uses ``git rev-parse --short HEAD``. This is the
+   path that works on the servers, where the container user cannot write
+   ``/code`` (#1459).
 2. The build-info file at :data:`BUILD_INFO_PATH`, which the entrypoint also
    tries to write (it succeeds in local dev).
 3. ``"unknown"``.
@@ -75,10 +76,10 @@ log (the old ``/logs/`` URL is gone; see docs/DEPLOYMENT.md).
 ``static_serving`` is ``"app"`` when this process serves its own CSS and JS
 (#1528); anything else names why it fell back to Apache's old ``/static/`` copy.
 ``static_manifest_hash`` identifies the static files the process loaded from its
-image, and should equal the hash in that deploy's preflight log. ``version`` is
-read from the bind-mounted checkout, so it doesn't say which image is running.
-The hash does only when a static file changed; otherwise the old image has the
-same one. See "Verifying Deployment" in docs/DEPLOYMENT.md.
+image, and should equal the hash in that deploy's preflight log. ``version``
+and ``git_sha`` come from the same image (the servers run its code, not a
+mounted checkout, #1533); the hash differs between images only when a static
+file changed. See "Verifying Deployment" in docs/DEPLOYMENT.md.
 
 ``migrations_applied`` is ``true`` when the database has every migration the
 running code ships, ``false`` when it doesn't (the deploy's ``migrate_safely``
@@ -212,7 +213,7 @@ def version(request):
         "backup_age_hours": backup["age_hours"],
         "backup_count": backup["backup_count"],
         # Can this server convert banner videos (#1468)? False means ffmpeg is
-        # missing (the checkout is ahead of the image), so banner video
+        # missing (in local dev, the checkout is ahead of the image), so banner video
         # uploads over 10 MB are refused until the image is rebuilt.
         "ffmpeg": video_utils.ffmpeg_available(),
         # Who serves CSS and JS, and which collected set (#1528). The hash is
@@ -221,8 +222,8 @@ def version(request):
         "static_manifest_hash": getattr(staticfiles_storage, "manifest_hash", None) or None,
         # Are all migrations applied (#1317)? The servers migrate only in the
         # deploy workflow's migrate_safely step, so false means that step did
-        # not run or failed. It reads the migration files in the checkout on
-        # disk, which is the serving code until #1533 drops the bind mount. Null: the database could
+        # not run or failed. It reads the migration files of the running code,
+        # which on the servers is the image's own copy (#1533). Null: the database could
         # not be asked. Cached per worker for a minute.
         "migrations_applied": migrations_applied(),
     }

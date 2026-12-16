@@ -22,6 +22,10 @@ services:
   # `entrypoint` MUST stay overridden: the postgres image's own entrypoint would
   # otherwise try to bring up a second server on this PGDATA.
   #
+  # The script is read from the deploy checkout (./scripts), unlike the website,
+  # which runs its image's copy (#1533): a new pg_backup.sh takes effect on the
+  # next pass after checkout, even if the deploy then fails.
+  #
   # The scheduling loop lives here rather than inside pg_backup.sh on purpose:
   # a loop inside the bind-mounted script would keep running the old code until
   # this container is replaced. Deploys do replace it (--force-recreate), but a
@@ -64,13 +68,17 @@ services:
       # from the variable PROJECT_INACTIVITY_PAST_ENABLED by the deploy
       # workflows; empty (off) otherwise.
       - ML_PROJECT_INACTIVITY_PAST_ENABLED=${ML_PROJECT_INACTIVITY_PAST_ENABLED:-}
-      # The commit being deployed, reported as git_sha by /version.json (#1459).
-      # Set to github.sha by the deploy workflows; empty means the entrypoint
-      # falls back to `git rev-parse --short HEAD`.
-      - ML_GIT_SHA=${ML_GIT_SHA:-}
     build:
       context: .
       dockerfile: Dockerfile
+      # The commit being deployed, baked into the image and reported as git_sha
+      # by /version.json (#1459, #1533). Set to github.sha by the deploy
+      # workflows. Deliberately NOT a runtime environment entry as well: an
+      # empty value there would hide the image's own. podman-compose renders
+      # this into the config hash, so the website service's config still
+      # changes on every deploy.
+      args:
+        - ML_GIT_SHA=${ML_GIT_SHA:-}
     restart: always
     x-podman.uidmaps:
       # Map container 48 -> host 48 (@47 looks up the exact host UID)
@@ -79,8 +87,12 @@ services:
       - "+48:48:1"
     ports:
       - '127.0.0.1:8571:8000'
+    # No `.:/code` mount (#1533): the servers run the code copied into the image
+    # when it was built, so a deploy's checkout can't change the code of the
+    # container still serving, and a deploy that fails before the swap leaves
+    # that container on its old code. Local dev keeps the mount
+    # (docker-compose-local-dev.yml) for hot reload.
     volumes:
-      - .:/code
       - ${MEDIA_PATH:-./media}:/code/media
       # Read-only: the site reads its SECRET_KEY and ALLOWED_HOSTS from this file and never needs to write it.
       - ${CONFIG_PATH:-./config-dev.ini}:/code/config.ini:ro # for loading vars into ConfigParser in Django

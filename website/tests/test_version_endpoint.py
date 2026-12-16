@@ -166,8 +166,8 @@ class VersionResponseTests(SimpleTestCase):
 
     def test_reports_ffmpeg_availability(self):
         """``ffmpeg`` says whether this server can convert banner videos (#1468).
-        False means the checkout is ahead of the image (or the image lacks
-        ffmpeg), so banner uploads over 10 MB are refused."""
+        False means the image lacks ffmpeg (or, in local dev, the checkout is
+        ahead of the image), so banner uploads over 10 MB are refused."""
         from unittest import mock
         from website.utils import video_utils
         for available in (True, False):
@@ -268,6 +268,24 @@ class VersionResponseTests(SimpleTestCase):
         self.assertEqual(data["git_sha"], "def5678")
         # Only the SHA came from the environment; built_at still comes from the file.
         self.assertEqual(data["built_at"], "2026-06-21T18:30:00-07:00")
+
+    def test_empty_environment_sha_falls_through_to_the_file(self):
+        """An image built without the ML_GIT_SHA build argument (local dev)
+        bakes ML_GIT_SHA="" into its environment (#1533); a one-off container
+        that skips the entrypoint sees it empty, which must count as unset."""
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump({"git_sha": "abc1234", "built_at": "2026-06-21T18:30:00-07:00"}, f)
+        path = f.name
+        from unittest import mock
+        original = version_module.BUILD_INFO_PATH
+        version_module.BUILD_INFO_PATH = path
+        try:
+            with self._env_without_build_vars(), mock.patch.dict(os.environ, {"ML_GIT_SHA": ""}):
+                data = json.loads(self.client.get("/version/").content)
+        finally:
+            version_module.BUILD_INFO_PATH = original
+            os.remove(path)
+        self.assertEqual(data["git_sha"], "abc1234")
 
     def test_malformed_environment_values_are_not_echoed(self):
         """The endpoint is public: anything that is not a hex SHA or a plain

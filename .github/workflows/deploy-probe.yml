@@ -14,9 +14,11 @@ run-name: ${{ github.actor }} is probing the ${{ inputs.server }} deploy host
 # public).
 #
 # NO actions/checkout, on purpose: on these runners the job workspace IS the
-# directory the live site's containers run from (/code is bind-mounted from
-# it), so a checkout here would change the running site's code. The probe
-# uses the compose file and image the last deploy left there.
+# deploy checkout. The website runs its image's copy of the code (#1533), but
+# that workspace still supplies docker-compose.yml and the db-backup service's
+# ./scripts mount, so a checkout here could change what the next restart or
+# backup pass runs. The probe uses the compose file and image the last deploy
+# left there.
 on:
   workflow_dispatch:
     inputs:
