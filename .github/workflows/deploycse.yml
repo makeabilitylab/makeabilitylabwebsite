@@ -27,7 +27,9 @@ jobs:
      # PROJECT_INACTIVITY_PAST_ENABLED to 'true' and redeploy to turn it on
      # (see settings.py). Empty, i.e. off, by default.
      ML_PROJECT_INACTIVITY_PAST_ENABLED: ${{ vars.PROJECT_INACTIVITY_PAST_ENABLED }}
-     # Reported as git_sha by /version.json (#1459): the full commit SHA.
+     # Reported as git_sha by /version.json (#1459): the full commit SHA. Baked
+     # into the image as a build argument (#1533); the "Check the new image"
+     # step below fails the deploy if it didn't get there.
      ML_GIT_SHA: ${{ github.sha }}
      MEDIA_PATH: /cse/web/research/makelab/www
      CONFIG_PATH: /cse/web/research/makelab/secret/config.ini
@@ -38,7 +40,10 @@ jobs:
       - uses: actions/checkout@v7
       # --pull: start from the newest published image for the Dockerfile's
       # FROM tag, so Debian security updates reach every deploy (#1460).
-      - run: docker compose build --pull website
+      # --build-arg: docker-compose.yml passes ML_GIT_SHA as a build argument
+      # too; passing it here as well means the commit reaches the image even if
+      # a compose implementation ignored build.args (#1533).
+      - run: docker compose build --pull --build-arg ML_GIT_SHA="$ML_GIT_SHA" website
 
       # Ensure the database is up before anything below needs it (#1317). After
       # a failed deploy or a host reboot it may not be, and the migrate step
@@ -64,9 +69,11 @@ jobs:
       # step that refusal is invisible: `up -d` returns before the app boots, the
       # job goes green, and the site answers 502/503. With it, a bad config fails
       # the job here with the reason in this log, and the serving container is
-      # not replaced. That container is still running on top of the NEW checkout
-      # (/code is bind-mounted), so it can go down at its next worker respawn or
-      # restart: treat a failure here as "fix the config or revert soon".
+      # not replaced. It also fails if the container user can't read the code in
+      # the new image (#1533). The serving container runs the code of its own
+      # image, not this checkout (#1533), so it keeps serving the old code; it
+      # does share config.ini with this host, though, so a bad config.ini
+      # breaks it at its next restart: treat a config failure as "fix it soon".
       #   --no-deps: don't start or touch the db.
       #   The script prints error types, never config values: this log is public.
       #   Escape hatch if the step itself ever misfires and blocks deploys: set
@@ -106,6 +113,22 @@ jobs:
           fi
           echo "compose run reports exit codes: pass"
 
+      # The image the one-off containers use is the one just built, with this
+      # commit baked in (#1533). Proves on each host that the build argument
+      # arrived and that `compose run` doesn't fall back to an older image, so
+      # migrate_safely below runs this commit's migrations. After the exit-code
+      # self-test, because it relies on the exit status. The SHA is passed as an
+      # argument and compared inside the container; only pass/fail is printed.
+      - name: Check the new image
+        if: vars.SKIP_DEPLOY_MIGRATE != 'true'
+        run: |
+          if docker compose run --rm --no-deps -T website python -c 'import os, sys; sys.exit(0 if os.environ.get("ML_GIT_SHA") == sys.argv[1] else 1)' "$ML_GIT_SHA"; then
+            echo "new image carries this commit: pass"
+          else
+            echo "::error::the image compose runs does not carry this commit; refusing to migrate"
+            exit 1
+          fi
+
       - name: Wait for the database
         if: vars.SKIP_DEPLOY_MIGRATE != 'true'
         run: docker compose run --rm --no-deps -T website python manage.py wait_for_db --timeout 30
@@ -113,6 +136,20 @@ jobs:
       - name: Migrate (migrate_safely)
         if: vars.SKIP_DEPLOY_MIGRATE != 'true'
         run: docker compose run --rm --no-deps -T website python manage.py migrate_safely
+
+      # Failure rehearsal (#1533): with the variable DEPLOY_REHEARSE_ABORT set
+      # to 'true', the deploy fails here, after migrating and before the swap.
+      # /version.json should then still report the previous git_sha: proof that
+      # a failed deploy leaves the old code serving. Set it on the `test`
+      # environment (Settings > Environments > test), not the repository, so a
+      # prod deploy can't pick it up; unset it straight after. Note what this
+      # does NOT prove: the schema may already be migrated by now, which is why
+      # every migration must work with the previous release's code.
+      - name: Rehearse a failed deploy (only when asked)
+        if: vars.DEPLOY_REHEARSE_ABORT == 'true'
+        run: |
+          echo "::error::DEPLOY_REHEARSE_ABORT is 'true': stopping before the swap on purpose; the old container keeps serving"
+          exit 1
 
       # RUNNER_TRACKING_ID="": at the end of a job the Actions runner kills every
       # process still carrying the job's RUNNER_TRACKING_ID ("Cleaning up orphan
@@ -128,4 +165,7 @@ jobs:
       # changed, not when the image was rebuilt (read in the 1.3 to 1.6 source).
       # Prod's 2.38.0 deploy went green without replacing any container. This
       # replaces all three on every deploy, so Postgres restarts briefly too.
+      # (ML_GIT_SHA does change the website service's rendered config on every
+      # deploy, but don't rely on that side effect to swap it.) This step is
+      # the moment the new code starts serving (#1533).
       - run: RUNNER_TRACKING_ID="" docker compose up -d --force-recreate

@@ -87,25 +87,47 @@ change has no migration (`makemigrations --check`). Nothing on the servers ever
 runs `makemigrations`, and the containers do not migrate on start. Each deploy
 workflow migrates as steps of its own, in this order:
 
-1. build the image;
+1. build the image, with the commit baked in as the `ML_GIT_SHA` build argument
+   (#1533);
 2. **ensure the database is running**: `docker compose up -d db`, only when no db
    container is running (podman-compose would otherwise replace it, because the
    deploy's `ML_GIT_SHA` changes the compose config on every deploy);
-3. Preflight (settings load);
+3. Preflight: settings load, the image has its static files, and the container
+   user can read every file and folder of the image's code and run
+   `docker-entrypoint.sh` (#1533);
 4. **exit-code self-test**: a one-off `compose run` of a command that exits 42 must
    report exactly 42, or the job stops (a host whose `compose run` loses exit
    statuses would make a failed migration look green);
-5. **`wait_for_db --timeout 30`** in a one-off container;
+5. **check the new image**: a one-off container must carry this commit's SHA, which
+   proves the build argument arrived and that `compose run` uses the image just
+   built (#1533), then **`wait_for_db --timeout 30`** in a one-off container;
 6. **`migrate_safely`** in a one-off container: `migrate` with a 3-second
    `lock_timeout`, step labels, and a failure report that names only the
    exception class, the SQLSTATE and catalog identifiers, never row data
    (the Actions log is public);
 7. replace the containers (below).
 
-If any of steps 4–6 fails, the job fails and the old containers keep serving.
+If any of steps 1–6 fails, the job fails and the old container keeps serving its
+own code (#1533: the servers run the code baked into each image, not the checkout,
+so the deploy's checkout doesn't reach the running site). Two limits:
+
+- The database is not protected the same way. Django commits each migration on
+  its own, so a deploy that fails at its second migration leaves the first applied,
+  and between a successful migrate and the swap the old code runs on the new
+  schema. Hence the rule under "Rolling Back": every migration must work with the
+  previous release's code.
+- The workspace still matters to two things: the `db-backup` sidecar runs
+  `pg_backup.sh` from `./scripts` in the checkout, and Apache serves `/robots.txt`
+  from it, so both change as soon as the checkout does.
 Exit status **75** from `migrate_safely` means another session held a lock for
 more than 3 seconds; the migration rolled back, so re-run the job. Anything else
-is a real failure: read the step's log, fix, and push. Both workflows share a
+is a real failure: read the step's log, fix, and push.
+
+**Failure rehearsal:** set the variable `DEPLOY_REHEARSE_ABORT` to `true` on the
+`test` environment (Settings → Environments → test, never a repository variable,
+so prod can't pick it up) and push to `master`. That deploy stops after migrating
+and before the swap; `/version.json` on -test should still report the previous
+`git_sha`. Unset the variable straight after. Both workflows share a
 concurrency group per server (`deploy-test`, `deploy-prod`) that never cancels a
 running deploy, so two deploys never migrate at once. GitHub keeps one run pending
 per group, so a newer push replaces an older pending one (the newest still deploys).
@@ -118,7 +140,8 @@ serves on a schema it doesn't match. `/version.json` reports
 **Probe (run by hand):** the `deployProbe` workflow (Actions → deployProbe → Run
 workflow, pick `test` or `prod`) checks steps 4 and 5 on a server's host and that
 neither replaced the database container, printing pass/fail only. It has no
-`actions/checkout` on purpose: the runner's workspace is the live site's `/code`.
+`actions/checkout` on purpose: the runner's workspace is the deploy checkout, which
+still supplies `docker-compose.yml` and the db-backup script.
 Run it before the first tag that ships these steps, and again whenever IT changes
 podman or podman-compose on a host. Don't run it while a deploy to the same server
 is in progress (it has its own concurrency group, so nothing stops you).
@@ -170,13 +193,11 @@ build (the `/logs/buildlog.txt` URL this section used to point at now 404s — s
 curl -s https://makeabilitylab-test.cs.washington.edu/version.json | python3 -m json.tool
 ```
 
-- `git_sha` is the commit the running container was started from. On the servers it
-  is the full 40-character SHA, passed in by the deploy workflow as `ML_GIT_SHA` and
-  exported by the entrypoint (#1459); elsewhere it is the short SHA, so compare by
-  prefix. Because the environment is fixed when the container is created, an old
-  container that restarts on a newer checkout still reports its own deploy's SHA.
-- `version` shows which checkout the running process loaded. The code is bind-mounted,
-  so an old image that restarts after the checkout changed shows the new version too.
+- `git_sha` is the commit the running container's image was built from. On the
+  servers it is the full 40-character SHA, baked into the image as the `ML_GIT_SHA`
+  build argument (#1459, #1533); elsewhere it is the short SHA, so compare by prefix.
+- `version` comes from the same image's code, so it agrees with `git_sha`: the
+  servers no longer mount the checkout over `/code` (#1533).
 - `static_manifest_hash` shows which static files are live. It comes from inside the
   image and should equal the hash on the `PREFLIGHT OK` line of that deploy's log.
 - `migrations_applied` is `true` when the database has every migration the running
@@ -185,8 +206,8 @@ curl -s https://makeabilitylab-test.cs.washington.edu/version.json | python3 -m 
 
 `git_sha` equal to the commit you pushed proves the running container was created
 by that deploy. If a CSS, JS or image file changed, a matching `static_manifest_hash`
-also proves that the new image is running. `static_serving` should read `"app"`; `"legacy: ..."` means an old image is
-running the new checkout. **`built_at` proves nothing**: it is the container's start
+also proves that the new image is running. `static_serving` should read `"app"`; `"legacy: ..."` means the image was
+built without WhiteNoise. **`built_at` proves nothing**: it is the container's start
 time, and it has read fresh while the host served stale code. The build log is the
 workflow run's log
 in the repository's GitHub Actions tab (`gh run list --workflow=deploycse-test.yml`).
@@ -210,8 +231,8 @@ it was added is slow, because the new `apt` layer invalidates the cached `pip`
 layer.
 
 `/version.json` reports `"ffmpeg": true` when both tools are on the image's
-PATH. `false` means the bind-mounted checkout is ahead of the image (or the
-image was built without ffmpeg); the site still works, but banner video uploads
+PATH. `false` means the image was built without ffmpeg (or, in local dev, the
+mounted checkout is ahead of the image); the site still works, but banner video uploads
 over 10 MB are refused, and smaller ones are served as uploaded, until the image
 is rebuilt. Locally, rebuild with `./run-docker-local-dev.sh --build`.
 

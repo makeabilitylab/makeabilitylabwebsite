@@ -55,39 +55,40 @@ echo "******************************************"
 python manage.py tidy_rotated_logs
 
 # Capture build/version info for the /version/ endpoint (#1366).
-# The servers deploy via git, so .git is present and `git rev-parse` works; we
-# capture the short SHA + a timestamp ONCE here (not per request) into a small
-# build-info.json that website/views/version.py reads. Falls back to "unknown"
-# if git isn't available (the view also tolerates a missing file).
+# The commit SHA and a timestamp are captured ONCE here (not per request) and
+# exported, so every Gunicorn worker reads the same values (#1459).
 #
-# On the servers /code is a bind-mount of the runner's checkout, owned by
-# another user, so git's "dubious ownership" guard would otherwise refuse to
-# run -- mark /code safe first (-c is process-local, no global config side
-# effects). git is installed in the Dockerfile.
+# On the servers the SHA comes from the image: the deploy workflows pass
+# github.sha as the ML_GIT_SHA build argument and the Dockerfile bakes it into
+# the environment (#1533). The image has no .git, so git is asked only when
+# ML_GIT_SHA is empty, which is local dev, where the checkout (and its .git) is
+# mounted over /code. safe.directory: that checkout belongs to another user,
+# and git's "dubious ownership" guard would otherwise refuse (-c is
+# process-local, no global config side effects).
+#
+# Only a hex SHA or "unknown" is ever exported, so a stray value can never
+# reach /version.json or break build-info.json. (A [[ =~ ]] test, not grep:
+# grep would accept a multi-line value whose first line matches.)
 echo "****************** STEP -1/5: docker-entrypoint.sh ************************"
 echo "-1. Writing build-info.json (git sha + build timestamp) for /version/"
 echo "******************************************"
-GIT_SHA=$(git -c safe.directory=/code -C /code rev-parse --short HEAD 2>/dev/null || echo "unknown")
+if [ -z "$ML_GIT_SHA" ]; then
+  ML_GIT_SHA=$(git -c safe.directory=/code -C /code rev-parse --short HEAD 2>/dev/null || echo "unknown")
+fi
+if ! [[ "$ML_GIT_SHA" =~ ^([0-9a-f]{7,40}|unknown)$ ]]; then
+  ML_GIT_SHA="unknown"
+fi
+# Container start time, not image build time: it changes on every restart.
 BUILT_AT=$(date --iso-8601=seconds 2>/dev/null || echo "unknown")
-# Export both so every Gunicorn worker reads the same values from its
-# environment (#1459). On the servers the container user cannot write /code, so
-# the build-info.json below fails there; the exported variables are what
-# /version.json reports. The deploy workflows pass ML_GIT_SHA (the full commit
-# SHA from GitHub Actions); otherwise use the short SHA computed above.
-export ML_GIT_SHA="${ML_GIT_SHA:-$GIT_SHA}"
+export ML_GIT_SHA
 export ML_BUILT_AT="$BUILT_AT"
 echo "git_sha=$ML_GIT_SHA built_at=$ML_BUILT_AT"
-# Record the same SHA /version.json reports, but only a hex SHA or "unknown",
-# so a stray value can never break the JSON. (A [[ =~ ]] test, not grep: grep
-# would accept a multi-line value whose first line matches.)
-BUILD_INFO_SHA="$ML_GIT_SHA"
-if ! [[ "$BUILD_INFO_SHA" =~ ^([0-9a-f]{7,40}|unknown)$ ]]; then
-  BUILD_INFO_SHA="unknown"
-fi
-# 2>/dev/null comes first so the shell's own "Permission denied" for the
-# redirect is quiet too.
-printf '{"git_sha": "%s", "built_at": "%s"}\n' "$BUILD_INFO_SHA" "$BUILT_AT" 2>/dev/null > build-info.json \
-  || echo "Could not write build-info.json (read-only checkout); using ML_GIT_SHA/ML_BUILT_AT instead"
+# Local dev only: on the servers /code is root-owned and the container user
+# can't write it, so this fails quietly and the exported variables are what
+# /version.json reports. 2>/dev/null comes first so the shell's own
+# "Permission denied" for the redirect is quiet too.
+printf '{"git_sha": "%s", "built_at": "%s"}\n' "$ML_GIT_SHA" "$BUILT_AT" 2>/dev/null > build-info.json \
+  || echo "Could not write build-info.json (/code is read-only); using ML_GIT_SHA/ML_BUILT_AT instead"
 
 # Static files are not collected here: the Dockerfile does it while building the
 # image (#1528).

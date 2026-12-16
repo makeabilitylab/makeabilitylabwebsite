@@ -33,12 +33,14 @@ def _index(lines, needle):
 class DeployWorkflowStepTests(SimpleTestCase):
     def test_steps_run_in_order(self):
         order = [
-            'docker compose build --pull website',
+            'docker compose build --pull --build-arg ML_GIT_SHA="$ML_GIT_SHA" website',
             'RUNNER_TRACKING_ID="" docker compose up -d db',
             'python scripts/preflight_settings.py',
             'python -c "import sys; sys.exit(42)"',
+            'os.environ.get("ML_GIT_SHA") == sys.argv[1]',
             'manage.py wait_for_db --timeout 30',
             'manage.py migrate_safely',
+            "if: vars.DEPLOY_REHEARSE_ABORT == 'true'",
             'docker compose up -d --force-recreate',
         ]
         for name in DEPLOYS:
@@ -75,11 +77,32 @@ class DeployWorkflowStepTests(SimpleTestCase):
                 self.assertIn('|| status=$?', text)
                 self.assertIn('if [ "$status" -ne 42 ]; then', text)
 
-    def test_escape_hatch_gates_all_three_migrate_steps(self):
+    def test_escape_hatch_gates_all_four_migrate_steps(self):
         for name in DEPLOYS:
             with self.subTest(workflow=name):
                 text = (WORKFLOWS / name).read_text(encoding='utf-8')
-                self.assertEqual(text.count("if: vars.SKIP_DEPLOY_MIGRATE != 'true'"), 3)
+                self.assertEqual(text.count("if: vars.SKIP_DEPLOY_MIGRATE != 'true'"), 4)
+
+    def test_image_check_compares_the_baked_sha_with_this_commit(self):
+        """#1533: the one-off containers must run the image just built, with
+        this commit baked in. The SHA is an argument, never pasted into code."""
+        for name in DEPLOYS:
+            with self.subTest(workflow=name):
+                text = (WORKFLOWS / name).read_text(encoding='utf-8')
+                self.assertIn('ML_GIT_SHA: ${{ github.sha }}', text)
+                self.assertIn(
+                    "docker compose run --rm --no-deps -T website python -c 'import os, sys; "
+                    "sys.exit(0 if os.environ.get(\"ML_GIT_SHA\") == sys.argv[1] else 1)' \"$ML_GIT_SHA\"",
+                    text)
+
+    def test_rehearsal_stops_before_the_swap_and_is_off_by_default(self):
+        for name in DEPLOYS:
+            with self.subTest(workflow=name):
+                lines = _code_lines(WORKFLOWS / name)
+                step = _index(lines, "if: vars.DEPLOY_REHEARSE_ABORT == 'true'")
+                self.assertEqual(lines[step + 3].strip(), 'exit 1')
+                self.assertLess(_index(lines, 'manage.py migrate_safely'), step)
+                self.assertLess(step, _index(lines, 'docker compose up -d --force-recreate'))
 
     def test_one_deploy_at_a_time_never_cancelled(self):
         for name, group in DEPLOYS.items():

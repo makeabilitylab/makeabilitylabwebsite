@@ -1,3 +1,9 @@
+# The servers run the code copied into the image, not a mounted checkout
+# (#1533), so everything below stays out of what they run.
+#
+# .git: 180+ MB the app never reads; the image learns its commit from the
+# ML_GIT_SHA build argument instead (Dockerfile).
+.git
 # website/migrations/ is committed and goes into the image (#1317).
 website/migrations/__pycache__/
 media/
@@ -9,3 +15,11 @@ config.ini
 # Leftover collectstatic output from before #1528 (the repo root's, not
 # website/static).
 static/
+# Written by the entrypoint in local dev; a server image must not carry a stale one.
+build-info.json
+# Local secrets and scratch notes that should never be baked into an image.
+.env
+token.txt
+codebase-analysis.md
+HANDOFF_*.md
+SECURITY_AUDIT_*.md

@@ -351,11 +351,10 @@ CSRF_TRUSTED_ORIGINS = csrf_trusted_origins(ALLOWED_HOSTS, DJANGO_ENV)
 # on /version.json (website/views/version.py) and a warning callout on the admin
 # dashboard (website/templates/admin/index.html).
 # Probed once, at import, so a missing package degrades the handler instead of
-# killing startup (see _file_log_handler). This matters because the container
-# bind-mounts the repo over /code while site-packages come from whenever the
-# image was last built: a branch switch or the window between the deploy
-# webhook's `git pull` and `docker compose build` can leave new settings.py
-# running against an older image. dictConfig raises ValueError ("Unable to
+# killing startup (see _file_log_handler). This matters in local dev, where the
+# container mounts the repo over /code while site-packages come from whenever
+# the image was last built, so a branch switch can leave new settings.py running
+# against an older image. (Until #1533 the servers mounted the checkout too.) dictConfig raises ValueError ("Unable to
 # configure handler 'file'") on an unimportable class, and that aborts
 # django.setup() — no NullHandler degrade, no /version.json, no admin callout.
 try:
@@ -933,8 +932,8 @@ MEDIA_URL = '/media/'
 # STATIC_URL under content-hashed names. So each deploy carries the CSS and JS
 # that match its code, and browsers fetch a file again only when it changes.
 #
-# - STATIC_ROOT is outside /code because the checkout is bind-mounted over /code,
-#   which would hide anything the image has there.
+# - STATIC_ROOT is outside /code because local dev mounts the checkout over
+#   /code, which would hide anything the image has there.
 # - STATIC_URL is not '/static/' because Apache answers that path on the servers
 #   itself, from an old folder that deploys don't update.
 # - With DEBUG on, `runserver` serves the files straight from the app folders, so
