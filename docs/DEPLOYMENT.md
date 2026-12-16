@@ -120,7 +120,8 @@ workflow, pick `test` or `prod`) checks steps 4 and 5 on a server's host and tha
 neither replaced the database container, printing pass/fail only. It has no
 `actions/checkout` on purpose: the runner's workspace is the live site's `/code`.
 Run it before the first tag that ships these steps, and again whenever IT changes
-podman or podman-compose on a host.
+podman or podman-compose on a host. Don't run it while a deploy to the same server
+is in progress (it has its own concurrency group, so nothing stops you).
 
 **A release with DDL** (a migration that alters a table):
 

@@ -30,8 +30,10 @@ permissions:
   contents: read
 
 # Its own group, not the deploys': GitHub keeps one pending run per group, so
-# sharing theirs would let a probe cancel a queued deploy. A probe that overlaps
-# a deploy can only fail falsely (the db container may be replaced meanwhile).
+# sharing theirs would let a probe cancel a queued deploy. Don't run it while a
+# deploy to the same server is in progress: its one-off container depends on db,
+# so the deploy's final `up --force-recreate` would restart db instead of
+# replacing it (the known *_website_tmp* signature; the next deploy fixes it).
 concurrency:
   group: deploy-probe-${{ inputs.server }}
   cancel-in-progress: false
