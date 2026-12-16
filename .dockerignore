@@ -23,3 +23,5 @@ token.txt
 codebase-analysis.md
 HANDOFF_*.md
 SECURITY_AUDIT_*.md
+# Private handoff notes (never committed).
+private/

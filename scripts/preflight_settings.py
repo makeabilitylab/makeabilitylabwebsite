@@ -76,12 +76,18 @@ def code_problem(code_root=BASE_DIR):
     owned; for uid 48 this returns
     ``"1 path(s) not usable by this user (uid 48), e.g. website"``.
     """
+    code_root = os.fspath(code_root)  # os.walk yields str paths; compare like with like
+    if os.getuid() == 0:
+        # root passes every R_OK test, so the check would prove nothing: the
+        # image must run as its own user (USER apache in the Dockerfile).
+        return "running as root (uid 0), so permissions can't be checked; the image must run as uid 48"
     bad = []
 
     def note(path):
         bad.append(os.path.relpath(path, code_root))
 
-    for dirpath, dirnames, filenames in os.walk(code_root, onerror=lambda e: note(e.filename)):
+    for dirpath, dirnames, filenames in os.walk(
+            code_root, onerror=lambda e: note(e.filename or code_root)):
         if dirpath == code_root:
             dirnames[:] = [d for d in dirnames if d not in CODE_CHECK_SKIP]
             filenames = [f for f in filenames if f not in CODE_CHECK_SKIP]
@@ -93,8 +99,7 @@ def code_problem(code_root=BASE_DIR):
             path = os.path.join(dirpath, name)
             if not os.access(path, os.R_OK):
                 note(path)
-    entrypoint = os.path.join(code_root, ENTRYPOINT)
-    if not os.access(entrypoint, os.X_OK) and ENTRYPOINT not in bad:
+    if not os.access(os.path.join(code_root, ENTRYPOINT), os.X_OK):
         bad.append(ENTRYPOINT)
     if not bad:
         return None
@@ -104,6 +109,19 @@ def code_problem(code_root=BASE_DIR):
 
 
 def main():
+    # The code check runs first, before anything is imported from /code: an
+    # unreadable website/ or makeabilitylab/ would otherwise surface as a
+    # vague "settings did not load". Keyed on the environment variable, the
+    # same one settings.py reads.
+    if os.environ.get("DJANGO_ENV") in ("PROD", "TEST"):
+        try:
+            problem = code_problem()
+        except Exception as e:  # same rule as below: the type only
+            problem = f"the check itself failed ({type(e).__name__})."
+        if problem:
+            print(f"PREFLIGHT FAILED: code permissions: {problem}")
+            return 1
+
     try:
         from makeabilitylab import settings
     except Exception as e:  # deliberately broad: nothing may escape as a traceback
@@ -128,14 +146,6 @@ def main():
         problem = f"the check itself failed ({type(e).__name__})."
     if problem:
         print(f"PREFLIGHT FAILED: static files: {problem}")
-        return 1
-
-    try:
-        problem = code_problem()
-    except Exception as e:  # same rule: the type only
-        problem = f"the check itself failed ({type(e).__name__})."
-    if problem:
-        print(f"PREFLIGHT FAILED: code permissions: {problem}")
         return 1
     print("PREFLIGHT OK: settings loaded, the image has its static files, and its code is readable. "
           f"static_manifest_hash: {read_manifest_hash(settings.STATIC_ROOT)}")

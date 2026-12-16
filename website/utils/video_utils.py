@@ -147,8 +147,8 @@ class ConversionResult:
 def ffmpeg_available():
     """True if both ``ffmpeg`` and ``ffprobe`` are on PATH.
 
-    The bind-mounted checkout can be ahead of the image during a deploy, so the
-    code must work without them: see ``BannerAdminForm.clean_video``.
+    In local dev the mounted checkout can be ahead of the image, and an image
+    can be built without them, so the code must work without them: see ``BannerAdminForm.clean_video``.
     """
     return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 

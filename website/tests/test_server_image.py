@@ -11,6 +11,7 @@ Text checks, like ``test_deploy_migrate_steps.py``: there is no YAML parser in
 the image, and these files are short and stable.
 """
 
+import fnmatch
 import re
 from pathlib import Path
 
@@ -95,6 +96,14 @@ class DockerfileTests(SimpleTestCase):
         positions = [self._index(p) for p in order]
         self.assertEqual(positions, sorted(positions))
 
+    def test_runs_as_the_app_user(self):
+        """The preflight permission check, and /code being read-only, both
+        depend on the container running as uid 48, not root."""
+        users = [i for i, line in enumerate(self.lines) if line.startswith('USER ')]
+        self.assertTrue(users)
+        self.assertEqual(self.lines[users[-1]], 'USER apache')
+        self.assertLess(users[-1], self._index(r'^CMD '))
+
     def test_code_is_not_handed_to_the_app_user(self):
         """/code stays root-owned: the app can read its code but not change it."""
         self.assertFalse([line for line in self.lines
@@ -115,14 +124,23 @@ class DockerignoreTests(SimpleTestCase):
         needed = ('scripts', 'website', 'website/migrations', 'website/static',
                   'docker-entrypoint.sh', 'manage.py', 'makeabilitylab')
         for pattern in self.patterns:
+            glob = pattern.lstrip('/').rstrip('/')
             for path in needed:
+                parts = path.split('/')
+                prefixes = ['/'.join(parts[:i]) for i in range(1, len(parts) + 1)]
                 with self.subTest(pattern=pattern, path=path):
-                    self.assertFalse(path == pattern.rstrip('/') or path.startswith(pattern.rstrip('/') + '/'),
-                                     f'.dockerignore pattern {pattern!r} excludes {path}')
+                    # A prefix match excludes the path, a file inside it, or (for a
+                    # glob such as *.py) a file named like it. fnmatch is close
+                    # enough to Docker's matching for a guard like this.
+                    hit = any(fnmatch.fnmatchcase(p, glob) for p in prefixes) \
+                        or fnmatch.fnmatchcase(path + '/x.py', glob) \
+                        or fnmatch.fnmatchcase(path + '/x.sh', glob)
+                    self.assertFalse(hit, f'.dockerignore pattern {pattern!r} excludes {path}')
 
 
 class AuditPreflightTests(SimpleTestCase):
     def test_preflight_runs_the_image_without_a_checkout_mount(self):
         text = _read('.github/workflows/audit.yml')
         self.assertIn('docker build --pull --build-arg ML_GIT_SHA="$GITHUB_SHA"', text)
-        self.assertNotIn('-v "$PWD:/code"', text)
+        self.assertNotRegex(text, r':/code["\s]')  # no checkout mounted over /code
+        self.assertNotIn('--mount', text)

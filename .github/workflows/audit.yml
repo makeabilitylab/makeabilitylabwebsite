@@ -149,5 +149,5 @@ jobs:
             -v "$RUNNER_TEMP/config.ini:/code/config.ini:ro" \
             makelab_image:audit python scripts/preflight_settings.py
           docker run --rm makelab_image:audit python -c \
-            'import os, sys; sys.exit(0 if os.environ.get("ML_GIT_SHA") == sys.argv[1] else 1)' "$GITHUB_SHA"
+            'import os, sys; sys.exit(0 if sys.argv[1] and os.environ.get("ML_GIT_SHA") == sys.argv[1] else 1)' "$GITHUB_SHA"
           echo "image carries this commit: pass"

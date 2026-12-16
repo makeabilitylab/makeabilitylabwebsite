@@ -37,10 +37,9 @@ class DeployWorkflowStepTests(SimpleTestCase):
             'RUNNER_TRACKING_ID="" docker compose up -d db',
             'python scripts/preflight_settings.py',
             'python -c "import sys; sys.exit(42)"',
-            'os.environ.get("ML_GIT_SHA") == sys.argv[1]',
+            'sys.argv[1] and os.environ.get("ML_GIT_SHA") == sys.argv[1]',
             'manage.py wait_for_db --timeout 30',
             'manage.py migrate_safely',
-            "if: vars.DEPLOY_REHEARSE_ABORT == 'true'",
             'docker compose up -d --force-recreate',
         ]
         for name in DEPLOYS:
@@ -92,17 +91,19 @@ class DeployWorkflowStepTests(SimpleTestCase):
                 self.assertIn('ML_GIT_SHA: ${{ github.sha }}', text)
                 self.assertIn(
                     "docker compose run --rm --no-deps -T website python -c 'import os, sys; "
-                    "sys.exit(0 if os.environ.get(\"ML_GIT_SHA\") == sys.argv[1] else 1)' \"$ML_GIT_SHA\"",
+                    "sys.exit(0 if sys.argv[1] and os.environ.get(\"ML_GIT_SHA\") == sys.argv[1] else 1)' \"$ML_GIT_SHA\"",
                     text)
 
-    def test_rehearsal_stops_before_the_swap_and_is_off_by_default(self):
-        for name in DEPLOYS:
-            with self.subTest(workflow=name):
-                lines = _code_lines(WORKFLOWS / name)
-                step = _index(lines, "if: vars.DEPLOY_REHEARSE_ABORT == 'true'")
-                self.assertEqual(lines[step + 3].strip(), 'exit 1')
-                self.assertLess(_index(lines, 'manage.py migrate_safely'), step)
-                self.assertLess(step, _index(lines, 'docker compose up -d --force-recreate'))
+    def test_rehearsal_is_test_only_and_stops_before_the_swap(self):
+        """#1533: an opt-in abort after migrate, on -test only. Prod must never
+        have it: a stray repository variable would then break a prod deploy."""
+        self.assertNotIn('DEPLOY_REHEARSE_ABORT', (WORKFLOWS / 'deploycse.yml').read_text(encoding='utf-8'))
+        lines = _code_lines(WORKFLOWS / 'deploycse-test.yml')
+        step = _index(lines, "if: vars.DEPLOY_REHEARSE_ABORT == 'true'")
+        swap = _index(lines, 'docker compose up -d --force-recreate')
+        self.assertLess(_index(lines, 'manage.py migrate_safely'), step)
+        self.assertLess(step, swap)
+        self.assertIn('exit 1', [line.strip() for line in lines[step:swap]])
 
     def test_one_deploy_at_a_time_never_cancelled(self):
         for name, group in DEPLOYS.items():

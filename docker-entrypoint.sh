@@ -72,7 +72,7 @@ python manage.py tidy_rotated_logs
 echo "****************** STEP -1/5: docker-entrypoint.sh ************************"
 echo "-1. Writing build-info.json (git sha + build timestamp) for /version/"
 echo "******************************************"
-if [ -z "$ML_GIT_SHA" ]; then
+if [ -z "${ML_GIT_SHA:-}" ]; then
   ML_GIT_SHA=$(git -c safe.directory=/code -C /code rev-parse --short HEAD 2>/dev/null || echo "unknown")
 fi
 if ! [[ "$ML_GIT_SHA" =~ ^([0-9a-f]{7,40}|unknown)$ ]]; then

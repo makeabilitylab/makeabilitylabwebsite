@@ -117,8 +117,7 @@ USER apache
 # The commit this image was built from, reported as git_sha by /version.json
 # (#1459, #1533). The deploy workflows pass it as a build argument (see
 # docker-compose.yml); .git is not copied into the image, so this is the only
-# place a server container learns its commit. Last, so a new SHA rebuilds
-# nothing but these two cheap layers. Empty when built without the argument
+# place a server container learns its commit. Empty when built without the argument
 # (local dev), and the entrypoint then falls back to `git rev-parse`.
 ARG ML_GIT_SHA=""
 ENV ML_GIT_SHA="${ML_GIT_SHA}"

@@ -354,8 +354,9 @@ CSRF_TRUSTED_ORIGINS = csrf_trusted_origins(ALLOWED_HOSTS, DJANGO_ENV)
 # killing startup (see _file_log_handler). This matters in local dev, where the
 # container mounts the repo over /code while site-packages come from whenever
 # the image was last built, so a branch switch can leave new settings.py running
-# against an older image. (Until #1533 the servers mounted the checkout too.) dictConfig raises ValueError ("Unable to
-# configure handler 'file'") on an unimportable class, and that aborts
+# against an older image. (Until #1533 the servers mounted the checkout too.)
+# dictConfig raises ValueError ("Unable to configure handler 'file'") on an
+# unimportable class, and that aborts
 # django.setup() — no NullHandler degrade, no /version.json, no admin callout.
 try:
     import concurrent_log_handler  # noqa: F401  (imported only to probe availability)
@@ -715,11 +716,11 @@ INSTALLED_APPS = [
 # Two ways it can be off, both reported to superusers on the admin dashboard
 # through LOGIN_THROTTLE:
 #
-# - The package is not importable. On the servers the checkout is updated before
-#   the image is rebuilt, so for a few minutes of every deploy that adds a
-#   package, the old image runs the new settings. A Gunicorn worker restarted in
-#   that window must still boot, so axes is wired in only when it is installed
-#   (same pattern as concurrent-log-handler in the LOGGING block).
+# - The package is not importable. In local dev the mounted checkout can be
+#   ahead of the image (and until #1533 the servers' checkout was, for a few
+#   minutes of every deploy that added a package). A worker must still boot,
+#   so axes is wired in only when it is installed (same pattern as
+#   concurrent-log-handler in the LOGGING block).
 # - ML_DISABLE_LOGIN_THROTTLE=true in the environment. This is the way back in
 #   when every superuser is locked out: the deploy workflows pass it from the
 #   repository variable DISABLE_LOGIN_THROTTLE, so no commit is needed.

@@ -117,12 +117,17 @@ jobs:
       # commit baked in (#1533). Proves on each host that the build argument
       # arrived and that `compose run` doesn't fall back to an older image, so
       # migrate_safely below runs this commit's migrations. After the exit-code
-      # self-test, because it relies on the exit status. The SHA is passed as an
-      # argument and compared inside the container; only pass/fail is printed.
+      # self-test, because it relies on the exit status (so Preflight, above,
+      # ran before this proves the image is the new one; this still gates the
+      # migrate and the swap). Skipped with the other migrate steps by
+      # SKIP_DEPLOY_MIGRATE, which exists for a broken `compose run`; with it
+      # on, nothing checks the SHA and git_sha may read "unknown". The SHA is
+      # passed as an argument and compared inside the container; only
+      # pass/fail is printed.
       - name: Check the new image
         if: vars.SKIP_DEPLOY_MIGRATE != 'true'
         run: |
-          if docker compose run --rm --no-deps -T website python -c 'import os, sys; sys.exit(0 if os.environ.get("ML_GIT_SHA") == sys.argv[1] else 1)' "$ML_GIT_SHA"; then
+          if docker compose run --rm --no-deps -T website python -c 'import os, sys; sys.exit(0 if sys.argv[1] and os.environ.get("ML_GIT_SHA") == sys.argv[1] else 1)' "$ML_GIT_SHA"; then
             echo "new image carries this commit: pass"
           else
             echo "::error::the image compose runs does not carry this commit; refusing to migrate"
@@ -136,20 +141,6 @@ jobs:
       - name: Migrate (migrate_safely)
         if: vars.SKIP_DEPLOY_MIGRATE != 'true'
         run: docker compose run --rm --no-deps -T website python manage.py migrate_safely
-
-      # Failure rehearsal (#1533): with the variable DEPLOY_REHEARSE_ABORT set
-      # to 'true', the deploy fails here, after migrating and before the swap.
-      # /version.json should then still report the previous git_sha: proof that
-      # a failed deploy leaves the old code serving. Set it on the `test`
-      # environment (Settings > Environments > test), not the repository, so a
-      # prod deploy can't pick it up; unset it straight after. Note what this
-      # does NOT prove: the schema may already be migrated by now, which is why
-      # every migration must work with the previous release's code.
-      - name: Rehearse a failed deploy (only when asked)
-        if: vars.DEPLOY_REHEARSE_ABORT == 'true'
-        run: |
-          echo "::error::DEPLOY_REHEARSE_ABORT is 'true': stopping before the swap on purpose; the old container keeps serving"
-          exit 1
 
       # RUNNER_TRACKING_ID="": at the end of a job the Actions runner kills every
       # process still carrying the job's RUNNER_TRACKING_ID ("Cleaning up orphan

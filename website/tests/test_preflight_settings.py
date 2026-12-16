@@ -114,12 +114,22 @@ class PreflightCodePermissionTests(SimpleTestCase):
         self.denied = {}  # relative path -> denied mode bits
 
     def fake_access(self, path, mode):
-        rel = os.path.relpath(path, self.root)
+        rel = os.path.relpath(path, self.root).replace(os.sep, "/")
         return os.path.exists(path) and not (mode & self.denied.get(rel, 0))
 
-    def problem(self):
-        with mock.patch.object(self.preflight.os, "access", side_effect=self.fake_access):
-            return self.preflight.code_problem(str(self.root))
+    def problem(self, root=None):
+        with mock.patch.object(self.preflight.os, "access", side_effect=self.fake_access), \
+                mock.patch.object(self.preflight.os, "getuid", return_value=48):
+            return self.preflight.code_problem(str(self.root) if root is None else root)
+
+    def test_root_is_refused(self):
+        """Root passes every R_OK test, so a check run as root proves nothing."""
+        with mock.patch.object(self.preflight.os, "getuid", return_value=0):
+            self.assertIn("root", self.preflight.code_problem(str(self.root)))
+
+    def test_a_path_object_still_skips_media_and_config(self):
+        self.denied.update({"media": os.R_OK | os.X_OK, "config.ini": os.R_OK})
+        self.assertIsNone(self.problem(root=self.root))
 
     def test_readable_tree_passes(self):
         self.assertIsNone(self.problem())
@@ -168,9 +178,7 @@ class PreflightCodePermissionTests(SimpleTestCase):
 
     def test_main_fails_on_a_code_problem(self):
         out = io.StringIO()
-        with mock.patch.object(base_settings, "DJANGO_ENV", "PROD"), \
-                mock.patch.object(self.preflight, "static_problem", return_value=None), \
-                mock.patch.object(self.preflight, "read_manifest_hash", return_value="abc"), \
+        with mock.patch.dict(os.environ, {"DJANGO_ENV": "PROD"}), \
                 mock.patch.object(self.preflight, "code_problem", return_value="2 path(s) not usable"), \
                 contextlib.redirect_stdout(out):
             status = self.preflight.main()
@@ -179,11 +187,17 @@ class PreflightCodePermissionTests(SimpleTestCase):
 
     def test_main_reports_check_errors_by_type_only(self):
         out = io.StringIO()
-        with mock.patch.object(base_settings, "DJANGO_ENV", "TEST"), \
-                mock.patch.object(self.preflight, "static_problem", return_value=None), \
+        with mock.patch.dict(os.environ, {"DJANGO_ENV": "TEST"}), \
                 mock.patch.object(self.preflight, "code_problem", side_effect=OSError("secret path")), \
                 contextlib.redirect_stdout(out):
             status = self.preflight.main()
         self.assertEqual(status, 1)
         self.assertIn("OSError", out.getvalue())
         self.assertNotIn("secret path", out.getvalue())
+
+    def test_code_is_not_checked_off_server(self):
+        with mock.patch.dict(os.environ, {"DJANGO_ENV": "DEBUG"}), \
+                mock.patch.object(self.preflight, "code_problem") as check, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.preflight.main()
+        check.assert_not_called()

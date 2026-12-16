@@ -100,7 +100,8 @@ workflow migrates as steps of its own, in this order:
    statuses would make a failed migration look green);
 5. **check the new image**: a one-off container must carry this commit's SHA, which
    proves the build argument arrived and that `compose run` uses the image just
-   built (#1533), then **`wait_for_db --timeout 30`** in a one-off container;
+   built (#1533; skipped along with steps 4–6 by `SKIP_DEPLOY_MIGRATE`), then
+   **`wait_for_db --timeout 30`** in a one-off container;
 6. **`migrate_safely`** in a one-off container: `migrate` with a 3-second
    `lock_timeout`, step labels, and a failure report that names only the
    exception class, the SQLSTATE and catalog identifiers, never row data
@@ -116,19 +117,29 @@ so the deploy's checkout doesn't reach the running site). Two limits:
   and between a successful migrate and the swap the old code runs on the new
   schema. Hence the rule under "Rolling Back": every migration must work with the
   previous release's code.
+- The protection starts with the deploy *after* the one that shipped #1533:
+  during that deploy the old container still had the checkout mounted.
+- How the containers come back after a host reboot (Podman's restart service, or
+  a `podman-compose up` from the workspace) is not yet known; asked CSE IT on
+  2026-12-16. If it is the latter after a failed deploy, the newest image would
+  start on an unmigrated schema.
 - The workspace still matters to two things: the `db-backup` sidecar runs
   `pg_backup.sh` from `./scripts` in the checkout, and Apache serves `/robots.txt`
   from it, so both change as soon as the checkout does.
+
 Exit status **75** from `migrate_safely` means another session held a lock for
 more than 3 seconds; the migration rolled back, so re-run the job. Anything else
 is a real failure: read the step's log, fix, and push.
 
 **Failure rehearsal:** set the variable `DEPLOY_REHEARSE_ABORT` to `true` on the
-`test` environment (Settings → Environments → test, never a repository variable,
-so prod can't pick it up) and push to `master`. That deploy stops after migrating
-and before the swap; `/version.json` on -test should still report the previous
-`git_sha`. Unset the variable straight after. Both workflows share a
-concurrency group per server (`deploy-test`, `deploy-prod`) that never cancels a
+`test` environment (Settings → Environments → test) and push to `master`. Only
+the -test workflow has this step. That deploy stops after migrating and before the
+swap; `/version.json` on -test should still report the previous `git_sha`, which
+shows the abort left the old container serving. (That it keeps its old *code* is
+by construction, not observable here; a schema change would already be applied.)
+Unset the variable straight after.
+
+Both workflows share a concurrency group per server (`deploy-test`, `deploy-prod`) that never cancels a
 running deploy, so two deploys never migrate at once. GitHub keeps one run pending
 per group, so a newer push replaces an older pending one (the newest still deploys).
 
@@ -138,7 +149,8 @@ serves on a schema it doesn't match. `/version.json` reports
 `"migrations_applied": false` in that state.
 
 **Probe (run by hand):** the `deployProbe` workflow (Actions → deployProbe → Run
-workflow, pick `test` or `prod`) checks steps 4 and 5 on a server's host and that
+workflow, pick `test` or `prod`) checks the exit-code self-test and `wait_for_db` (steps 4 and 5, not the image
+check) on a server's host and that
 neither replaced the database container, printing pass/fail only. It has no
 `actions/checkout` on purpose: the runner's workspace is the deploy checkout, which
 still supplies `docker-compose.yml` and the db-backup script.
@@ -205,7 +217,7 @@ curl -s https://makeabilitylab-test.cs.washington.edu/version.json | python3 -m 
   failed), and `null` when the database could not be asked. Cached for a minute.
 
 `git_sha` equal to the commit you pushed proves the running container was created
-by that deploy. If a CSS, JS or image file changed, a matching `static_manifest_hash`
+by that deploy, from an image built from that commit (#1533). If a CSS, JS or image file changed, a matching `static_manifest_hash`
 also proves that the new image is running. `static_serving` should read `"app"`; `"legacy: ..."` means the image was
 built without WhiteNoise. **`built_at` proves nothing**: it is the container's start
 time, and it has read fresh while the host served stale code. The build log is the
@@ -309,10 +321,10 @@ setting and the kind of error but never shows a value. The same step checks
 that the new image has its static files (see
 [Static Files](#static-files-css-js-images)).
 
-When the preflight fails, the running container is not replaced and normally
-keeps answering. It is, however, already running on top of the new checkout, so
-it can go down at its next worker restart. Fix the config (or revert) and
-redeploy soon. If the preflight step itself ever misbehaves and blocks deploys,
+When the preflight fails, the running container is not replaced and keeps
+answering on its own image's code (#1533). It does read the same `config.ini`
+from the host, though, so a bad config breaks it at its next restart. Fix the
+config (or revert) and redeploy soon. If the preflight step itself ever misbehaves and blocks deploys,
 set the repository variable `SKIP_DEPLOY_PREFLIGHT` to `true` to bypass it.
 
 Local development has no such requirement and falls back to dev defaults. To
@@ -368,7 +380,7 @@ The app serves these itself (#1528), so each deploy carries the files that match
 Things to know:
 
 - **A stylesheet that references a missing file fails the build**, and with it the deploy, while the old site keeps running. The error names the stylesheet and the file. Django also rewrites `url()` inside CSS comments, so a made-up path in a comment fails the build as well.
-- **`/static/` is not ours any more.** On both servers Apache answers it from an old folder that deploys don't update. Nothing on the site should link there. It is still the fallback when an old image runs a newer checkout (`static_serving: "legacy: ..."`), so leave the alias in place.
+- **`/static/` is not ours any more.** On both servers Apache answers it from an old folder that deploys don't update. Nothing on the site should link there. It was the fallback when an old image ran a newer checkout (`static_serving: "legacy: ..."`), which can't happen on the servers since #1533; leave the alias in place until that fallback is retired.
 - **After a deploy, a tab that was already open** can request a hashed file that no longer exists and get a 404 until it is reloaded. So can another site that stored an image's hashed URL, such as a link preview, once that image changes.
 - **Disk:** the collected files add about 34 MB to each image built from a changed checkout, and the deploys don't remove old images.
 - The list of collected files is public at `/assets/staticfiles.json`.
