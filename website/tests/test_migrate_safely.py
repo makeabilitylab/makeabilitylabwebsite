@@ -65,6 +65,18 @@ class MigrateSafelyTests(TransactionTestCase):
                 _run()
         run_migrate.assert_not_called()
 
+    def test_a_command_error_from_inside_migrate_is_redacted(self):
+        def fail(command, out):
+            raise CommandError(f'data migration choked on {CANARY}')
+
+        with mock.patch.object(Command, '_run_migrate', fail), \
+                self.assertLogs('website.management.commands.migrate_safely', logging.ERROR):
+            with self.assertRaises(CommandError) as caught:
+                _run()
+        self.assertNotIn(CANARY, str(caught.exception))
+        self.assertIn('FAILED while migrating: CommandError', str(caught.exception))
+        self.assertTrue(caught.exception.__suppress_context__)
+
     def test_a_held_lock_fails_fast_with_a_retry_status(self):
         """A real 55P03: another session holds the table, the command's own
         lock_timeout fires, and the report says to retry."""
@@ -135,6 +147,16 @@ class MigrateSafelyTests(TransactionTestCase):
 class DescribeFailureTests(SimpleTestCase):
     def test_a_plain_exception_is_named_only(self):
         self.assertEqual(describe_failure(ValueError('secret row data')), 'ValueError')
+
+    def test_migration_graph_errors_keep_their_message(self):
+        from django.db.migrations.exceptions import NodeNotFoundError
+        text = describe_failure(NodeNotFoundError('website.0002 needs website.0001', ('website', '0001')))
+        self.assertEqual(text, 'NodeNotFoundError, website.0002 needs website.0001')
+
+    def test_schema_missing_drops_the_driver_message(self):
+        from django.db.migrations.exceptions import MigrationSchemaMissing
+        text = describe_failure(MigrationSchemaMissing('Unable to create the django_migrations table (secret)'))
+        self.assertEqual(text, 'MigrationSchemaMissing')
 
     def test_odd_identifiers_are_withheld(self):
         class Diag:

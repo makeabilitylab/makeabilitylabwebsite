@@ -27,7 +27,7 @@ import logging
 import threading
 import time
 
-from django.db import DEFAULT_DB_ALIAS, DatabaseError, connections
+from django.db import DEFAULT_DB_ALIAS, Error, connections
 from django.db.migrations.executor import MigrationExecutor
 
 _logger = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ def _compute():
     try:
         executor = MigrationExecutor(connections[DEFAULT_DB_ALIAS])
         return not executor.migration_plan(executor.loader.graph.leaf_nodes())
-    except DatabaseError as exc:
+    except Error as exc:  # DatabaseError and InterfaceError (a dropped connection)
         _logger.warning('migrations_applied: database not reachable (%s)', type(exc).__name__)
         return None
     except Exception as exc:  # broken migration files: not "applied"

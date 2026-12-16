@@ -69,9 +69,17 @@ SAFE_DIAG_FIELDS = ('schema_name', 'table_name', 'column_name', 'constraint_name
 # A catalog identifier as it may appear in the report; anything else is withheld.
 _IDENTIFIER_RE = re.compile(r'^[A-Za-z0-9_$.\-]{1,128}$')
 
-# Exceptions whose messages name only migrations and apps, never data.
-_MESSAGE_SAFE_MODULES = ('django.db.migrations.exceptions',)
+# Exceptions whose messages name only migrations and apps, never data. Not the
+# whole django.db.migrations.exceptions module: MigrationSchemaMissing quotes
+# the driver's message.
+_MESSAGE_SAFE_CLASSES = ('AmbiguityError', 'BadMigrationError', 'CircularDependencyError',
+                         'InconsistentMigrationHistory', 'InvalidBasesError',
+                         'IrreversibleError', 'NodeNotFoundError')
 _MAX_MESSAGE_LENGTH = 300
+
+
+class _OwnCheckFailed(CommandError):
+    """A refusal raised by this command itself; its message is ours and safe."""
 
 
 def _set_lock_timeout(sender, connection, **kwargs):
@@ -103,7 +111,8 @@ def describe_failure(exc):
     table=website_person``.
     """
     parts = [type(exc).__name__]
-    if type(exc).__module__ in _MESSAGE_SAFE_MODULES:
+    if (type(exc).__module__ == 'django.db.migrations.exceptions'
+            and type(exc).__name__ in _MESSAGE_SAFE_CLASSES):
         parts.append(str(exc)[:_MAX_MESSAGE_LENGTH])
     db_error = _database_error(exc)
     if db_error is not None:
@@ -165,7 +174,7 @@ class Command(BaseCommand):
                 cursor.execute('SHOW lock_timeout')
                 actual = cursor.fetchone()[0]
             if actual != LOCK_TIMEOUT:
-                raise CommandError(
+                raise _OwnCheckFailed(
                     f'migrate_safely: lock_timeout is {actual!r}, expected {LOCK_TIMEOUT!r}; '
                     'nothing was migrated')
 
@@ -180,9 +189,11 @@ class Command(BaseCommand):
             label('3/3 running migrate')
             self._run_migrate(out)
             label('done')
-        except CommandError:
+        except _OwnCheckFailed:
             raise
-        except Exception as exc:  # report every failure the same safe way
+        # Everything else, a CommandError from migrate or a RunPython included,
+        # is reported the same safe way: its message could quote data.
+        except Exception as exc:
             summary = describe_failure(exc)
             if is_retryable(exc):
                 message = (f'migrate_safely: FAILED while {step}: {summary}. Another session '

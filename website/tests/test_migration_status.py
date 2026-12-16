@@ -9,7 +9,7 @@ is checked remotely: ``true`` when every shipped migration is applied,
 import json
 from unittest import mock
 
-from django.db import OperationalError
+from django.db import InterfaceError, OperationalError
 from django.test import TestCase
 
 from website.utils import migration_status
@@ -37,6 +37,12 @@ class MigrationsAppliedTests(TestCase):
                 self.assertLogs('website.utils.migration_status', 'WARNING') as logs:
             self.assertIsNone(migrations_applied())
         self.assertNotIn('connection refused', '\n'.join(logs.output))
+
+    def test_null_when_the_connection_was_dropped(self):
+        # InterfaceError is not a DatabaseError subclass.
+        with mock.patch(EXECUTOR, side_effect=InterfaceError('connection already closed')), \
+                self.assertLogs('website.utils.migration_status', 'WARNING'):
+            self.assertIsNone(migrations_applied())
 
     def test_false_when_the_migration_files_are_broken(self):
         with mock.patch(EXECUTOR, side_effect=KeyError('website')), \

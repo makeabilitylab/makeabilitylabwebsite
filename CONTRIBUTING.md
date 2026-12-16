@@ -302,13 +302,22 @@ a revert does not undo it. Don't reuse a name from the frozen server fixtures
 **Laptops with the old, gitignored history:** before you pull the commit that adds
 `website/migrations/`, delete your own generated migration files. They were
 ignored, so git overwrites your `0001_initial.py` without asking and leaves your
-`0002_...` files behind, now stacked on the committed `0001_initial` that already
-contains their changes, and `migrate` fails:
+`0002_...` files behind, now untracked and stacked on the committed `0001_initial`
+that already contains their changes: `git add .` would commit them, and the first
+committed `0002` would give Django two conflicting histories:
 
 ```bash
 git status --short --ignored website/migrations/   # these are yours, not the repo's
 rm -f website/migrations/0*.py
 git pull
+```
+
+If you already pulled, delete only the untracked files (this keeps the committed
+baseline):
+
+```bash
+git clean -n website/migrations/   # dry run: lists what would go
+git clean -f website/migrations/
 ```
 
 Your local database already records `website.0001_initial`, so the committed one is

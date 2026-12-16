@@ -18,6 +18,8 @@ import os
 import tempfile
 from datetime import datetime, timedelta, timezone
 
+from unittest import mock
+
 from django.test import SimpleTestCase, override_settings
 from django.urls import resolve, reverse
 
@@ -49,6 +51,13 @@ class VersionRoutingTests(SimpleTestCase):
     DJANGO_ENV="TEST",
 )
 class VersionResponseTests(SimpleTestCase):
+    # SimpleTestCase forbids queries; migrations_applied is tested with a
+    # database in test_migration_status.py.
+    def setUp(self):
+        patcher = mock.patch.object(version_module, "migrations_applied", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_payload_from_settings_and_no_store_header(self):
         response = self.client.get("/version/")
         self.assertEqual(response.status_code, 200)

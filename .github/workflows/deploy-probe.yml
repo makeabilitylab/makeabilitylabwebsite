@@ -29,9 +29,11 @@ on:
 permissions:
   contents: read
 
-# Never run beside a deploy to the same server.
+# Its own group, not the deploys': GitHub keeps one pending run per group, so
+# sharing theirs would let a probe cancel a queued deploy. A probe that overlaps
+# a deploy can only fail falsely (the db container may be replaced meanwhile).
 concurrency:
-  group: deploy-${{ inputs.server }}
+  group: deploy-probe-${{ inputs.server }}
   cancel-in-progress: false
 
 jobs:
@@ -57,11 +59,16 @@ jobs:
           failed=0
           before=$(db_container)
 
+          # RUNNER_TRACKING_ID="": should a run ever (re)create the db
+          # container, the runner's end-of-job cleanup must not kill it.
           status=0
-          docker compose run --rm --no-deps -T website python -c "import sys; sys.exit(42)" >/dev/null 2>&1 || status=$?
+          RUNNER_TRACKING_ID="" docker compose run --rm --no-deps -T website python -c "import sys; sys.exit(42)" >/dev/null 2>&1 || status=$?
           if [ "$status" -eq 42 ]; then echo "exit-code self-test: pass"; else echo "exit-code self-test: FAIL"; failed=1; fi
 
-          if docker compose run --rm --no-deps -T website python manage.py wait_for_db --timeout 30 >/dev/null 2>&1; then
+          # Its exit status means nothing if the self-test failed.
+          if [ "$failed" -ne 0 ]; then
+            echo "wait_for_db from a one-off container: not run (exit codes not trusted)"
+          elif RUNNER_TRACKING_ID="" docker compose run --rm --no-deps -T website python manage.py wait_for_db --timeout 30 >/dev/null 2>&1; then
             echo "wait_for_db from a one-off container: pass"
           else
             echo "wait_for_db from a one-off container: FAIL"; failed=1

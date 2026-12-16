@@ -88,7 +88,9 @@ runs `makemigrations`, and the containers do not migrate on start. Each deploy
 workflow migrates as steps of its own, in this order:
 
 1. build the image;
-2. **ensure the database is running** (`docker compose up -d db`; normally a no-op);
+2. **ensure the database is running**: `docker compose up -d db`, only when no db
+   container is running (podman-compose would otherwise replace it, because the
+   deploy's `ML_GIT_SHA` changes the compose config on every deploy);
 3. Preflight (settings load);
 4. **exit-code self-test**: a one-off `compose run` of a command that exits 42 must
    report exactly 42, or the job stops (a host whose `compose run` loses exit
@@ -104,8 +106,9 @@ If any of steps 4–6 fails, the job fails and the old containers keep serving.
 Exit status **75** from `migrate_safely` means another session held a lock for
 more than 3 seconds; the migration rolled back, so re-run the job. Anything else
 is a real failure: read the step's log, fix, and push. Both workflows share a
-concurrency group per server (`deploy-test`, `deploy-prod`) that queues rather
-than cancels, so two deploys never migrate at once.
+concurrency group per server (`deploy-test`, `deploy-prod`) that never cancels a
+running deploy, so two deploys never migrate at once. GitHub keeps one run pending
+per group, so a newer push replaces an older pending one (the newest still deploys).
 
 **Escape hatch:** the repository variable `SKIP_DEPLOY_MIGRATE=true` skips steps
 4–6. It is safe only for a release with no new migrations; otherwise the new code

@@ -56,6 +56,18 @@ class DeployWorkflowStepTests(SimpleTestCase):
                                 'python manage.py migrate_safely'):
                     self.assertIn(f'docker compose run --rm --no-deps -T website {command}', text)
 
+    def test_database_is_started_only_when_not_running(self):
+        """An unconditional `up -d db` would restart Postgres on every deploy
+        (podman-compose replaces a service whose config changed, and ML_GIT_SHA
+        changes it every time)."""
+        for name in DEPLOYS:
+            with self.subTest(workflow=name):
+                lines = _code_lines(WORKFLOWS / name)
+                check = _index(lines, 'if [ -n "$(docker ps -q --filter label=com.docker.compose.service=db)" ]; then')
+                up = _index(lines, 'RUNNER_TRACKING_ID="" docker compose up -d db')
+                otherwise = next(i for i in range(check + 1, len(lines)) if lines[i].strip() == 'else')
+                self.assertGreater(up, otherwise)
+
     def test_self_test_requires_exactly_42(self):
         for name in DEPLOYS:
             with self.subTest(workflow=name):
@@ -75,13 +87,14 @@ class DeployWorkflowStepTests(SimpleTestCase):
                 text = (WORKFLOWS / name).read_text(encoding='utf-8')
                 self.assertIn(f'concurrency:\n  group: {group}\n  cancel-in-progress: false\n', text)
 
-    def test_probe_never_checks_out_and_shares_the_deploy_groups(self):
+    def test_probe_never_checks_out_and_never_queues_with_deploys(self):
         text = (WORKFLOWS / 'deploy-probe.yml').read_text(encoding='utf-8')
         code = '\n'.join(_code_lines(WORKFLOWS / 'deploy-probe.yml'))
         self.assertNotIn('actions/checkout', code)
         self.assertIn('workflow_dispatch:', code)
         self.assertNotRegex(code, r'\n  (push|pull_request|schedule):')
-        self.assertIn('group: deploy-${{ inputs.server }}', text)
+        # Its own group: sharing the deploys' would let it cancel a queued deploy.
+        self.assertIn('group: deploy-probe-${{ inputs.server }}', text)
         self.assertNotIn('migrate', code)  # a probe never migrates
 
 

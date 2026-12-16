@@ -4,8 +4,10 @@ on:
   push:
     tags:
       - '*'
-# One deploy at a time per server, and never cancel one mid-run: a cancelled
-# deploy could stop between the migrate step and the container swap (#1317).
+# One deploy at a time per server, and never cancel a running one: it could
+# stop between the migrate step and the container swap (#1317). GitHub keeps
+# at most one run pending per group, so a newer push replaces an older pending
+# one; the newest commit still deploys.
 concurrency:
   group: deploy-prod
   cancel-in-progress: false
@@ -38,13 +40,22 @@ jobs:
       # FROM tag, so Debian security updates reach every deploy (#1460).
       - run: docker compose build --pull website
 
-      # Ensure the database is up before anything below needs it (#1317). It is
-      # normally already running and this is a no-op; after a failed deploy or
-      # a host reboot it may not be, and the migrate step would then fail every
-      # deploy, including the one meant to fix it. `db` has no dependencies, so
-      # this touches nothing else. RUNNER_TRACKING_ID="": see the last step.
+      # Ensure the database is up before anything below needs it (#1317). After
+      # a failed deploy or a host reboot it may not be, and the migrate step
+      # would then fail every deploy, including the one meant to fix it.
+      # Only when no db container is running: podman-compose's `up` replaces a
+      # service whose compose config changed, and ML_GIT_SHA changes it on
+      # every deploy, so an unconditional `up -d db` would restart Postgres
+      # under the live site. `db` has no dependencies, so this touches nothing
+      # else. RUNNER_TRACKING_ID="": see the last step.
       - name: Ensure the database is running
-        run: RUNNER_TRACKING_ID="" docker compose up -d db
+        run: |
+          if [ -n "$(docker ps -q --filter label=com.docker.compose.service=db)" ]; then
+            echo "database container running: yes (left alone)"
+          else
+            echo "database container running: no (starting it)"
+            RUNNER_TRACKING_ID="" docker compose up -d db
+          fi
 
       # Preflight: load the Django settings in a throwaway container, with this
       # host's real config.ini mount, env and container user, BEFORE replacing

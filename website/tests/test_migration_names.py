@@ -32,8 +32,13 @@ FROZEN_FIXTURES = ('test-2026-12-05.json', 'prod-2026-12-15.json')
 BASELINE = '0001_initial'
 
 
+def _migration_files():
+    """Every module Django would load as a migration (any .py but __init__)."""
+    return sorted(p for p in MIGRATIONS.glob('*.py') if p.name != '__init__.py')
+
+
 def committed_names():
-    return sorted(p.stem for p in MIGRATIONS.glob('[0-9][0-9][0-9][0-9]_*.py'))
+    return [p.stem for p in _migration_files()]
 
 
 def recorded_website_names(fixture):
@@ -67,7 +72,7 @@ class CommittedMigrationNameTests(SimpleTestCase):
     def test_migrations_import_no_retired_packages(self):
         """The baseline must not depend on the ckeditor_uploader shim, which
         #1317 PR3 removes."""
-        for path in MIGRATIONS.glob('[0-9][0-9][0-9][0-9]_*.py'):
+        for path in _migration_files():
             tree = ast.parse(path.read_text(encoding='utf-8'))
             modules = set()
             for node in ast.walk(tree):

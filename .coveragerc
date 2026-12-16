@@ -19,8 +19,8 @@ branch = True
 omit =
     # The tests themselves aren't production code.
     website/tests/*
-    # Per-environment migrations are gitignored and disabled in the test
-    # settings (MIGRATION_MODULES = {'website': None}), so they never execute.
+    # Generated migration code (committed since #1317); it runs when the test
+    # database is built, before coverage measurement means anything.
     website/migrations/*
 
 [report]

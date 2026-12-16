@@ -354,6 +354,11 @@ def collect_privileges():
     DDL: ``{'role_rolsuper': bool, 'tables': [{'name',
     'role_owns_table'}]}``, about the role the site connects as, tables sorted by name (#1317).
 
+    The keys avoid the words the report's credential-key guard rejects
+    (``test_no_credential_like_keys``) because the values are booleans about
+    the current role, never names; keep it that way rather than loosening the
+    guard.
+
     ``ALTER TABLE`` needs the table's owner or a superuser, so a table owned by
     another role fails a migration with 42501. Catalog only, and no role names:
     just booleans about the current role.

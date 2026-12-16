@@ -221,7 +221,8 @@ def version(request):
         "static_manifest_hash": getattr(staticfiles_storage, "manifest_hash", None) or None,
         # Are all migrations applied (#1317)? The servers migrate only in the
         # deploy workflow's migrate_safely step, so false means that step did
-        # not run or failed for the code now serving. Null: the database could
+        # not run or failed. It reads the migration files in the checkout on
+        # disk, which is the serving code until #1533 drops the bind mount. Null: the database could
         # not be asked. Cached per worker for a minute.
         "migrations_applied": migrations_applied(),
     }
