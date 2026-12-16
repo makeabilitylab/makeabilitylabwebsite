@@ -1,0 +1,87 @@
+name: deployProbe
+run-name: ${{ github.actor }} is probing the ${{ inputs.server }} deploy host
+
+# A read-only rehearsal of the deploy's migrate steps on a server's host
+# (#1317), run by hand from the Actions tab (Run workflow) before the first
+# deploy that migrates as a step, and whenever IT changes podman or
+# podman-compose there. It checks, without changing anything:
+#
+#   1. `compose run` hands back a command's exit status (must be exactly 42);
+#   2. a one-off container reaches the database (`wait_for_db`);
+#   3. neither step replaced the running database container.
+#
+# It prints pass/fail only: no versions, ids, names or settings (this log is
+# public).
+#
+# NO actions/checkout, on purpose: on these runners the job workspace IS the
+# directory the live site's containers run from (/code is bind-mounted from
+# it), so a checkout here would change the running site's code. The probe
+# uses the compose file and image the last deploy left there.
+on:
+  workflow_dispatch:
+    inputs:
+      server:
+        description: Which server's deploy host to probe
+        type: choice
+        options: [test, prod]
+        required: true
+
+permissions:
+  contents: read
+
+# Its own group, not the deploys': GitHub keeps one pending run per group, so
+# sharing theirs would let a probe cancel a queued deploy. Don't run it while a
+# deploy to the same server is in progress: its one-off container depends on db,
+# so the deploy's final `up --force-recreate` would restart db instead of
+# replacing it (the known *_website_tmp* signature; the next deploy fixes it).
+concurrency:
+  group: deploy-probe-${{ inputs.server }}
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ${{ inputs.server == 'prod' && fromJSON('["self-hosted", "cse-deploy"]') || fromJSON('["self-hosted", "cse-deploy-test"]') }}
+    # The same values the deploy workflows pass, so `compose run` resolves the
+    # same mounts and settings.
+    env:
+      DJANGO_ENV: ${{ inputs.server == 'prod' && 'PROD' || 'TEST' }}
+      MEDIA_PATH: ${{ inputs.server == 'prod' && '/cse/web/research/makelab/www' || '/cse/web/research/makelab/www-test' }}
+      CONFIG_PATH: ${{ inputs.server == 'prod' && '/cse/web/research/makelab/secret/config.ini' || '/cse/web/research/makelab/secret/config-test.ini' }}
+      POSTGRES_IMAGE: docker.io/library/postgres:16
+      POSTGRES_VOLUME: postgres16-data
+    steps:
+      - name: Probe
+        run: |
+          # Every running compose service named db on this host's engine. If
+          # another project's db restarts meanwhile the probe fails falsely;
+          # it can't pass falsely, because ours is in the set.
+          db_container() {
+            docker ps -q --no-trunc --filter label=com.docker.compose.service=db 2>/dev/null | sort | tr '\n' ' '
+          }
+          failed=0
+          before=$(db_container)
+
+          # RUNNER_TRACKING_ID="": should a run ever (re)create the db
+          # container, the runner's end-of-job cleanup must not kill it.
+          status=0
+          RUNNER_TRACKING_ID="" docker compose run --rm --no-deps -T website python -c "import sys; sys.exit(42)" >/dev/null 2>&1 || status=$?
+          if [ "$status" -eq 42 ]; then echo "exit-code self-test: pass"; else echo "exit-code self-test: FAIL"; failed=1; fi
+
+          # Its exit status means nothing if the self-test failed.
+          if [ "$failed" -ne 0 ]; then
+            echo "wait_for_db from a one-off container: not run (exit codes not trusted)"
+          elif RUNNER_TRACKING_ID="" docker compose run --rm --no-deps -T website python manage.py wait_for_db --timeout 30 >/dev/null 2>&1; then
+            echo "wait_for_db from a one-off container: pass"
+          else
+            echo "wait_for_db from a one-off container: FAIL"; failed=1
+          fi
+
+          after=$(db_container)
+          if [ -z "$before" ]; then
+            echo "database container running before the probe: FAIL (none found)"; failed=1
+          elif [ "$before" = "$after" ]; then
+            echo "database container unchanged by the probe: pass"
+          else
+            echo "database container unchanged by the probe: FAIL"; failed=1
+          fi
+          exit $failed

@@ -135,6 +135,9 @@ def schema_report(request):
                                if r['app'] == 'website'],
         'website_on_disk': report['migrations']['on_disk'].get('website'),
         'loader_error': report['migrations']['loader_error'],
+        'role_rolsuper': report['privileges']['role_rolsuper'],
+        'tables_not_owned': [t['name'] for t in report['privileges']['tables']
+                             if not t['role_owns_table']],
     })
     return render(request, 'admin/data_health/schema_report.html', context)
 

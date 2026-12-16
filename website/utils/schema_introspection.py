@@ -24,6 +24,7 @@ Usage::
     for entry in column_drift(Talk, existing):  # type / nullability drift
         print(entry['kind'], entry['column'])
     schema = collect_database_schema()          # every table in ``public``
+    privileges = collect_privileges()             # is the site's role superuser / owner?
 """
 
 import re
@@ -328,4 +329,45 @@ def collect_database_schema():
     return {
         'tables': sorted(tables.values(), key=lambda t: t['name']),
         'other': other,
+    }
+
+
+# -- privileges -----------------------------------------------------------------
+
+_ROLE_SQL = """
+SELECT r.rolsuper
+FROM pg_catalog.pg_roles r
+WHERE r.rolname = current_user
+"""
+
+_TABLE_OWNERS_SQL = """
+SELECT c.relname, c.relowner = r.oid
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_roles r ON r.rolname = current_user
+WHERE n.nspname = %s AND c.relkind IN ('r', 'p')
+"""
+
+
+def collect_privileges():
+    """Return whether the role the site connects as could run the migrations'
+    DDL: ``{'role_rolsuper': bool, 'tables': [{'name',
+    'role_owns_table'}]}``, about the role the site connects as, tables sorted by name (#1317).
+
+    The keys avoid the words the report's credential-key guard rejects
+    (``test_no_credential_like_keys``) because the values are booleans about
+    the current role, never names; keep it that way rather than loosening the
+    guard.
+
+    ``ALTER TABLE`` needs the table's owner or a superuser, so a table owned by
+    another role fails a migration with 42501. Catalog only, and no role names:
+    just booleans about the current role.
+    """
+    rows = _fetch(_ROLE_SQL)
+    return {
+        'role_rolsuper': bool(rows and rows[0][0]),
+        'tables': [
+            {'name': name, 'role_owns_table': owned}
+            for name, owned in sorted(_fetch(_TABLE_OWNERS_SQL, [SCHEMA]))
+        ],
     }

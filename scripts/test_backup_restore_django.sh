@@ -88,9 +88,7 @@ docker network create "$NET" >/dev/null
 start_db "$DATA_VOL"
 green "  postgres up"
 
-# Same sequence docker-entrypoint.sh runs: migrations are gitignored and
-# per-environment, so they are generated before being applied.
-manage makemigrations website >/dev/null 2>&1
+# Apply the committed migrations (#1317), as a deploy does.
 MIGRATE_OUT="$(manage migrate 2>&1)"
 if [ $? -eq 0 ]; then ok "migrate built the schema"
 else bad "migrate failed: $(echo "$MIGRATE_OUT" | tail -3 | tr '\n' ' ')"; fi

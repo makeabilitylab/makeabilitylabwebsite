@@ -4,7 +4,7 @@
 
 echo "*************** docker-entrypoint.sh ***************************"
 echo "Running 'docker-entrypoint.sh', which executes two things"
-echo "1. Applies database migrations"
+echo "1. Runs the startup data-maintenance commands (and, in local dev only, migrate)"
 echo "2. Starts server"
 echo "******************************************"
 
@@ -102,31 +102,39 @@ echo "******************************************"
 # and be skipped, because this script carries on when a step fails.
 python manage.py wait_for_db || echo "wait_for_db gave up; continuing startup without a confirmed database"
 
-# Apply database migrations
-# TODO: explore doing migration in compose yml file: https://stackoverflow.com/a/44283611
+# Database migrations (#1317). website/migrations/ is committed, and nothing
+# here ever runs makemigrations: a migration is written on a laptop, reviewed
+# and committed like any other code.
+#
+# On the servers (TEST, PROD) the container does NOT migrate. The deploy
+# workflows run `manage.py migrate_safely` as a step of their own, after the
+# image is built and before this container is replaced, so a failed migration
+# fails the deploy, visibly, with the old site still serving. Migrating here
+# as well would race that step and hide a failure in a log nobody reads.
+#
+# Local development migrates on start only when ML_MIGRATE_ON_START is "true",
+# which docker-compose-local-dev.yml sets. The default is off, so a server can
+# never pick it up by accident.
 echo "****************** STEP 2/5: docker-entrypoint.sh ************************"
-echo "2. Running makemigrations and migrate"
-echo "******************************************"
-python manage.py makemigrations
-python manage.py migrate
-
-echo "****************** STEP 3/5: docker-entrypoint.sh ************************"
-echo "3. Running makemigrations and migrate explicitly to website (often fixes some first-time run issues)"
-echo "******************************************"
-python manage.py makemigrations website
-python manage.py migrate website
+if [ "$ML_MIGRATE_ON_START" = "true" ]; then
+  echo "2. Running 'python manage.py migrate' (ML_MIGRATE_ON_START=true)"
+  echo "******************************************"
+  python manage.py migrate --noinput
+else
+  echo "2. Not migrating on start: the deploy workflow runs 'manage.py migrate_safely' (#1317)"
+  echo "******************************************"
+fi
 
 echo "****************** STEP 3.1/5: docker-entrypoint.sh ************************"
 echo "3.1 Running 'python manage.py add_missing_model_columns' to add any table/column the models define but the DB lacks"
 echo "******************************************"
-# Safety net for the two steps above. website/migrations/ is gitignored and
-# regenerated here, and when that regeneration adds nothing (the directory is
-# not writable by this container's user, or a fresh 0001_initial is already
-# recorded as applied), new model fields never reach the database and every
-# query on that model fails. This compares each website model with the live
-# schema and adds what is missing with Django's schema editor -- no migration
-# files involved. Additive only (never drops or alters) and idempotent. A
-# failure is reported and startup continues.
+# Safety net from the years when website/migrations/ was gitignored and
+# regenerated on every start, which could silently add nothing, so new model
+# fields never reached the database. This compares each website model with the
+# live schema and adds what is missing with Django's schema editor -- no
+# migration files involved. Additive only (never drops or alters) and
+# idempotent. A failure is reported and startup continues. With committed
+# migrations it should find nothing; #1317 PR3 turns it into an alarm only.
 python manage.py add_missing_model_columns || echo "add_missing_model_columns reported failures; continuing startup"
 
 echo "****************** STEP 4/5: docker-entrypoint.sh ************************"

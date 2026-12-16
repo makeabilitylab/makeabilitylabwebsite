@@ -1,4 +1,5 @@
-website/migrations/
+# website/migrations/ is committed and goes into the image (#1317).
+website/migrations/__pycache__/
 media/
 design/
 readme/

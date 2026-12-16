@@ -599,10 +599,6 @@ class SchemaReportMigrationTests(DatabaseTestCase):
     """Recorded ``django_migrations`` rows and the on-disk view."""
 
     def test_recorded_migrations_listed_for_all_apps(self):
-        _sql(
-            "INSERT INTO django_migrations (app, name, applied) "
-            "VALUES ('website', '0001_initial', now())"
-        )
         recorded = build_schema_report()["migrations"]["recorded"]
         apps_seen = {row["app"] for row in recorded}
         self.assertIn("auth", apps_seen)
@@ -610,19 +606,16 @@ class SchemaReportMigrationTests(DatabaseTestCase):
                       [{"app": r["app"], "name": r["name"]} for r in recorded])
         self.assertTrue(all(set(r) == {"app", "name", "applied"} for r in recorded))
 
-    def test_unmigrated_website_app_is_reported_not_crashed(self):
-        user = User.objects.create_superuser("root", "r@example.com", "pw")
-        self.client.force_login(user)
-        resp = self.client.get(reverse(PAGE))
-        self.assertEqual(resp.status_code, 200)
-        on_disk = build_schema_report()["migrations"]["on_disk"]
-        self.assertIsNone(on_disk["website"]["module"])  # settings_test disables it
+    def test_committed_website_migrations_are_on_disk_and_applied(self):
+        """website/migrations/ is committed (#1317): the test database is
+        built from it, so its files are on disk and all recorded."""
+        on_disk = build_schema_report()["migrations"]["on_disk"]["website"]
+        self.assertEqual(on_disk["module"], "website.migrations")
+        self.assertIn("0001_initial", on_disk["on_disk"])
+        self.assertEqual(on_disk["on_disk_unapplied"], [])
+        self.assertEqual(on_disk["applied_not_on_disk"], [])
 
     def test_loader_failure_reports_exception_class_only(self):
-        _sql(
-            "INSERT INTO django_migrations (app, name, applied) "
-            "VALUES ('website', '0001_initial', now())"
-        )
         with mock.patch.object(
             MigrationLoader, "load_disk", side_effect=ValueError("SECRET detail /some/path"),
         ):
@@ -654,3 +647,38 @@ class SchemaReportMigrationTests(DatabaseTestCase):
             resp = self.client.get(reverse(PAGE))
         self.assertContains(resp, "Could not read the migration files on disk (ValueError)")
         self.assertContains(resp, "Directory writable by the site")
+
+
+class SchemaReportPrivilegeTests(DatabaseTestCase):
+    """Can the site's role run the migrations' DDL? (#1317)"""
+
+    def test_superuser_owning_every_table(self):
+        ownership = build_schema_report()["privileges"]
+        # Booleans only: never a role name.
+        self.assertIsInstance(ownership["role_rolsuper"], bool)
+        self.assertEqual(set(ownership), {"role_rolsuper", "tables"})
+        self.assertIs(ownership["role_rolsuper"], True)  # CI's admin role
+        names = [t["name"] for t in ownership["tables"]]
+        self.assertIn("website_person", names)
+        self.assertEqual(names, sorted(names))
+        self.assertTrue(all(t["role_owns_table"] for t in ownership["tables"]))
+        self.assertTrue(all(set(t) == {"name", "role_owns_table"}
+                            for t in ownership["tables"]))
+
+    def test_table_owned_by_another_role_is_flagged_on_the_page(self):
+        # Both statements roll back with the test's transaction.
+        _sql("CREATE ROLE schema_report_other_owner NOLOGIN")
+        _sql("CREATE TABLE schema_report_not_mine (id integer)")
+        _sql("ALTER TABLE schema_report_not_mine OWNER TO schema_report_other_owner")
+        tables = {t["name"]: t["role_owns_table"]
+                  for t in build_schema_report()["privileges"]["tables"]}
+        self.assertIs(tables["schema_report_not_mine"], False)
+        self.assertIs(tables["website_person"], True)
+
+        user = User.objects.create_superuser("root", "r@example.com", "pw")
+        self.client.force_login(user)
+        resp = self.client.get(reverse(PAGE))
+        self.assertContains(resp, "Tables the site's role does not own")
+        self.assertContains(resp, "schema_report_not_mine")
+        # No role names, ours or the other owner's.
+        self.assertNotContains(resp, "schema_report_other_owner")

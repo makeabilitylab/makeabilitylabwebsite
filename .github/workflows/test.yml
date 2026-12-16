@@ -65,6 +65,12 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
+      # website/migrations/ is committed (#1317), so a model change without
+      # its migration would reach the servers with nothing to apply it. Fails
+      # (exit 1) if any app's models differ from its migrations; writes nothing.
+      - name: Check every model change has a migration
+        run: python manage.py makemigrations --check --dry-run --settings=makeabilitylab.settings_test
+
       # coverage.py is a test-only tool (lives in requirements-dev.txt) — install
       # it directly here rather than pulling all of requirements-dev.txt, which
       # would drag in Playwright. Keep this pin in sync with requirements-dev.txt.
@@ -89,12 +95,13 @@ jobs:
             coverage report --format=markdown
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Round-trip every committed schema fixture (#1317)
+      - name: Round-trip every committed schema fixture, then rehearse migrate_safely on it (#1317)
         # Rebuild each server schema fixture (website/tests/fixtures/schema/,
         # made from the admin Schema report) in a throwaway database owned by
         # a non-superuser role, and require the replica's own report to match
         # the fixture. That is what makes a migration rehearsal on the replica
-        # evidence about the real server. See docs/DEPLOYMENT.md.
+        # evidence about the real server. Then run the deploy's migrate step
+        # (migrate_safely) on it, as the servers will. See docs/DEPLOYMENT.md.
         env:
           PGHOST: localhost
           PGPORT: 5432
@@ -105,7 +112,7 @@ jobs:
           status=0
           for fixture in website/tests/fixtures/schema/*.json; do
             echo "::group::$fixture"
-            python scripts/rehearse_schema.py "$fixture" || status=1
+            python scripts/rehearse_schema.py "$fixture" --run "migrate_safely" || status=1
             echo "::endgroup::"
           done
           exit $status
@@ -257,12 +264,11 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      # Build the website schema from models (migrations are gitignored;
-      # settings_test sets MIGRATION_MODULES={'website': None}, so --run-syncdb
-      # creates the tables directly) and seed deterministic demo content.
+      # Build the schema from the committed migrations (#1317) and seed
+      # deterministic demo content.
       - name: Build schema and seed demo data
         run: |
-          python manage.py migrate --run-syncdb
+          python manage.py migrate --noinput
           python manage.py seed_demo_projects
           python manage.py seed_demo_news
 

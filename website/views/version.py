@@ -45,7 +45,8 @@ Example::
       ...
       "ffmpeg": true,
       "static_serving": "app",
-      "static_manifest_hash": "0c2f6a1be4d7"
+      "static_manifest_hash": "0c2f6a1be4d7",
+      "migrations_applied": true
     }
 
 The ``server`` field is the WSGI server's self-reported ``SERVER_SOFTWARE``
@@ -78,6 +79,11 @@ image, and should equal the hash in that deploy's preflight log. ``version`` is
 read from the bind-mounted checkout, so it doesn't say which image is running.
 The hash does only when a static file changed; otherwise the old image has the
 same one. See "Verifying Deployment" in docs/DEPLOYMENT.md.
+
+``migrations_applied`` is ``true`` when the database has every migration the
+running code ships, ``false`` when it doesn't (the deploy's ``migrate_safely``
+step did not run or failed), and ``null`` when the database could not be asked
+(#1317; see ``website/utils/migration_status.py``).
 """
 
 import json
@@ -91,6 +97,7 @@ from django.http import JsonResponse
 
 from website.utils import video_utils
 from website.utils.backup_status import get_backup_status
+from website.utils.migration_status import migrations_applied
 
 # Module logger (configured in settings.LOGGING).
 _logger = logging.getLogger(__name__)
@@ -212,6 +219,12 @@ def version(request):
         # null in legacy mode, or when the image has no manifest.
         "static_serving": settings.STATIC_SERVING,
         "static_manifest_hash": getattr(staticfiles_storage, "manifest_hash", None) or None,
+        # Are all migrations applied (#1317)? The servers migrate only in the
+        # deploy workflow's migrate_safely step, so false means that step did
+        # not run or failed. It reads the migration files in the checkout on
+        # disk, which is the serving code until #1533 drops the bind mount. Null: the database could
+        # not be asked. Cached per worker for a minute.
+        "migrations_applied": migrations_applied(),
     }
     response = JsonResponse(payload)
     response["Cache-Control"] = "no-store"

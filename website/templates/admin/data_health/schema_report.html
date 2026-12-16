@@ -45,6 +45,17 @@
       </tr>
       <tr><th scope="row">Model tables compared</th><td>{{ model_table_count }}</td></tr>
       <tr><th scope="row">Tables in the database</th><td>{{ table_count }}</td></tr>
+      <tr><th scope="row">Site's database role is a superuser</th><td>{{ role_rolsuper|yesno:"Yes,No" }}</td></tr>
+      <tr><th scope="row">Tables the site's role does not own</th>
+        <td>
+          {% if tables_not_owned %}
+            <span class="dh-count {% if role_rolsuper %}dh-count-ok{% else %}dh-count-warn{% endif %}">{{ tables_not_owned|length }}</span>
+            <code>{{ tables_not_owned|join:", " }}</code>
+          {% else %}
+            <span class="dh-count dh-count-ok">0</span>
+          {% endif %}
+        </td>
+      </tr>
       <tr><th scope="row">Environment</th><td>{{ meta.django_env }}</td></tr>
       <tr><th scope="row">Site version</th><td>{{ meta.website_version }} (<code>{{ meta.git_sha }}</code>)</td></tr>
       <tr><th scope="row">Django</th><td>{{ meta.django_version }}</td></tr>
