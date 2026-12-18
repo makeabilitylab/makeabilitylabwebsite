@@ -126,9 +126,12 @@ article-specific structural OG tags.
           editor's crop box, silently trimming the top/bottom of the chosen crop
           (e.g. clipping people's heads). 750x450 == 5:3, so the rendered image is
           exactly what the admin crop preview shows. See test_crop_aspect_ratio.py.
+          The 1500x900 srcset candidate (also 5:3) keeps the header sharp on
+          HiDPI screens, where the ~750px column is ~1500 device pixels (#1543).
           {% endcomment %}
           <img class="img-responsive news-item-image"
                src="{% thumbnail news_item.image 750x450 box=news_item.cropping crop=True upscale=True detail=True %}"
+               srcset="{% thumbnail news_item.image 750x450 box=news_item.cropping crop=True upscale=True detail=True %} 1x, {% thumbnail news_item.image 1500x900 box=news_item.cropping crop=True upscale=True detail=True %} 2x"
                alt="{{ news_item.alt_text }}">
           {% else %}
           <img class="img-responsive news-item-image" 
