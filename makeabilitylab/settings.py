@@ -261,8 +261,8 @@ if DJANGO_ENV in ('PROD', 'TEST'):
     SESSION_COOKIE_AGE = 24 * 60 * 60
 
 # Makeability Lab Global Variables, including Makeability Lab version
-ML_WEBSITE_VERSION = "2.40.1" # Keep this updated with each release and also change the short description below
-ML_WEBSITE_VERSION_DESCRIPTION = "The servers now run the code built into each release's image, so a failed deploy leaves the previous release serving."
+ML_WEBSITE_VERSION = "2.40.2" # Keep this updated with each release and also change the short description below
+ML_WEBSITE_VERSION_DESCRIPTION = "News header images are now sharp on high-resolution (HiDPI) screens."
 DATE_MAKEABILITYLAB_FORMED = datetime.date(2012, 1, 1)  # Date Makeability Lab was formed
 MAX_BANNERS = 7 # Maximum number of banners on a page
 
