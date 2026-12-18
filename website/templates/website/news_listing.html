@@ -81,9 +81,15 @@ CONTEXT VARIABLES:
             <a href="{% url 'website:news_item_by_slug' slug=news_item.slug %}"
                aria-label="Read: {{ news_item.title }}">
               {% if news_item.image %}
-                {# 1000x600 is the 2x (5:3) candidate for HiDPI screens (#1543). #}
-                <img src="{% thumbnail news_item.image news_item.get_thumbnail_size_as_str box=news_item.cropping crop=True detail=True upscale=True %}"
-                  srcset="{% thumbnail news_item.image news_item.get_thumbnail_size_as_str box=news_item.cropping crop=True detail=True upscale=True %} 1x, {% thumbnail news_item.image 1000x600 box=news_item.cropping crop=True detail=True upscale=True %} 2x"
+                {% comment %}
+                1000x600 is the 2x candidate for HiDPI screens (#1543): twice
+                NEWS_THUMBNAIL_SIZE (500x300), pinned by test_news_image_srcset.
+                srcset is emitted only when both sizes rendered (see news_item.html).
+                {% endcomment %}
+                {% thumbnail news_item.image news_item.get_thumbnail_size_as_str box=news_item.cropping crop=True detail=True upscale=True as card_1x %}
+                {% thumbnail news_item.image 1000x600 box=news_item.cropping crop=True detail=True upscale=True as card_2x %}
+                <img src="{{ card_1x.url }}"
+                  {% if card_1x and card_2x %}srcset="{{ card_1x.url }} 1x, {{ card_2x.url }} 2x"{% endif %}
                   alt="{% if news_item.alt_text %}{{ news_item.alt_text }}{% else %}{{ news_item.title }}{% endif %}">
               {% else %}
               <img src="{% static news_item.default_news_image_filename %}" 

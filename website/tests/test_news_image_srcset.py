@@ -14,7 +14,10 @@ the crop field's 5:3 ratio (see ``test_crop_aspect_ratio.py``), so the editor's
 crop box is never trimmed by a second center-crop.
 
 These tests render the real pages with a real uploaded image and check the
-pixel size of each generated file, not just the markup.
+pixel size of each generated file, not just the markup. They also pin the
+failure path: when a thumbnail cannot be generated (e.g. the source file is
+missing on disk), ``srcset`` is left out entirely, because an empty candidate
+(``" 1x,  2x"``) makes browsers request relative URLs named ``1x`` and ``2x``.
 """
 
 import io
@@ -31,9 +34,8 @@ from django.test import override_settings
 from django.urls import reverse
 from PIL import Image
 
+from website.models.news import NEWS_THUMBNAIL_SIZE
 from website.tests.base import DatabaseTestCase
-
-_TEST_MEDIA_ROOT = tempfile.mkdtemp(prefix="ml_news_srcset_")
 
 
 def _jpeg_upload(name="header.jpg", size=(1600, 960)):
@@ -73,25 +75,34 @@ def _parse_srcset(srcset):
     candidates = {}
     for part in srcset.split(","):
         url, descriptor = part.strip().rsplit(None, 1)
+        if descriptor in candidates:
+            raise AssertionError(f"duplicate {descriptor} candidate in srcset {srcset!r}")
         candidates[descriptor] = url
     return candidates
 
 
 def _pixel_size(url):
     """Open the generated thumbnail behind a media URL and return its (w, h)."""
+    if not url.startswith(settings.MEDIA_URL):
+        raise AssertionError(f"{url!r} is not under MEDIA_URL {settings.MEDIA_URL!r}")
     rel = unquote(url[len(settings.MEDIA_URL):])
     with Image.open(os.path.join(settings.MEDIA_ROOT, rel)) as image:
         return image.size
 
 
-@override_settings(MEDIA_ROOT=_TEST_MEDIA_ROOT)
 class NewsHeaderSrcsetTests(DatabaseTestCase):
     """The news page header and listing cards offer a 2x image for HiDPI screens."""
 
     @classmethod
-    def tearDownClass(cls):
-        super().tearDownClass()
-        shutil.rmtree(_TEST_MEDIA_ROOT, ignore_errors=True)
+    def setUpClass(cls):
+        # A temp MEDIA_ROOT made here, not at import time, so a filtered test
+        # run that never reaches this class leaves no directory behind.
+        cls._media_root = tempfile.mkdtemp(prefix="ml_news_srcset_")
+        cls.addClassCleanup(shutil.rmtree, cls._media_root, ignore_errors=True)
+        media_override = override_settings(MEDIA_ROOT=cls._media_root)
+        media_override.enable()
+        cls.addClassCleanup(media_override.disable)
+        super().setUpClass()
 
     def setUp(self):
         self.item = self.make_news_item(
@@ -127,13 +138,15 @@ class NewsHeaderSrcsetTests(DatabaseTestCase):
     def test_news_listing_card_has_1x_and_2x(self):
         response = self.client.get(reverse("website:news_listing"))
         self.assertEqual(response.status_code, 200)
-        html = response.content.decode()
         cards = [
-            i for i in _imgs(html)
-            if i.get("alt") == "A purple test image." and "srcset" in i
+            i for i in _imgs(response.content.decode())
+            if i.get("alt") == "A purple test image."
         ]
-        self.assertEqual(len(cards), 1, "expected the card <img> with a srcset")
-        self._assert_1x_2x(cards[0], (500, 300), (1000, 600))
+        self.assertEqual(len(cards), 1, "expected exactly one card <img> for the item")
+        # The template hardcodes the 2x size; pin it to twice the 1x so the two
+        # cannot drift apart if NEWS_THUMBNAIL_SIZE changes.
+        width, height = NEWS_THUMBNAIL_SIZE
+        self._assert_1x_2x(cards[0], (width, height), (2 * width, 2 * height))
 
     def test_small_upload_still_renders_both_sizes(self):
         """``upscale=True`` keeps a small upload working at both densities."""
@@ -158,3 +171,28 @@ class NewsHeaderSrcsetTests(DatabaseTestCase):
         img = self._header_img(response.content.decode(), "news-item-image")
         self.assertNotIn("srcset", img)
         self.assertTrue(re.search(r"news-thumbnails/", img["src"]))
+
+    def _assert_no_srcset_on_failed_render(self, html, img):
+        """A failed thumbnail must not leave a bare ``1x``/``2x`` token in the page."""
+        self.assertNotIn("srcset", img)
+        self.assertNotRegex(html, r'srcset="\s*1x')
+
+    def test_missing_source_file_omits_srcset(self):
+        """If the source image is gone from disk, both pages still render, without srcset."""
+        os.remove(self.item.image.path)
+
+        response = self.client.get(
+            reverse("website:news_item_by_slug", kwargs={"slug": self.item.slug})
+        )
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self._assert_no_srcset_on_failed_render(
+            html, self._header_img(html, "news-item-image")
+        )
+
+        response = self.client.get(reverse("website:news_listing"))
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        cards = [i for i in _imgs(html) if i.get("alt") == "A purple test image."]
+        self.assertEqual(len(cards), 1)
+        self._assert_no_srcset_on_failed_render(html, cards[0])
