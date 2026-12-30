@@ -167,7 +167,7 @@ factory_boy==3.3.3
 # Faker - realistic fake data (names, sentences, dates) used by the factories.
 # Dependency of factory_boy; pinned explicitly so test data stays reproducible.
 # See: https://faker.readthedocs.io/
-Faker==40.69.0
+Faker==40.83.0
 
 # -----------------------------------------------------------------------------
 # Transitive dependencies (pinned so rebuilds are reproducible) — #1460
