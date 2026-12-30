@@ -66,7 +66,7 @@ djangorestframework==3.18.3
 # -----------------------------------------------------------------------------
 # Wand - ImageMagick binding for Python, used for PDF thumbnails
 # See: https://pypi.org/project/Wand/
-wand==0.7.3
+wand==0.7.4
 
 # pypdf - pure-Python PDF library, used to auto-count a publication's pages
 # (issue #1298) by reading the PDF's page tree directly (no rendering).
@@ -121,7 +121,7 @@ django-prose-editor[sanitize]==0.32.0
 # in settings.py). Counts live in the database so all Gunicorn workers share
 # them. Its only dependencies are Django and asgiref, both already pinned.
 # See: https://django-axes.readthedocs.io/
-django-axes==9.1.0
+django-axes==9.1.1
 
 # -----------------------------------------------------------------------------
 # WSGI Server (production)
