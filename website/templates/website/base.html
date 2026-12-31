@@ -349,14 +349,15 @@ TEMPLATE BLOCKS:
         <div class="overlay shadow-left" style="pointer-events: none;">
           <div class="container carousel-container">
             <div class="carousel-caption carousel-caption-left" style="pointer-events: auto;">
-              {% if banner.title %}
               {# Title and caption may use simple emphasis tags; sanitize_inline removes everything else. #}
+              {# With no title, the project name stands in as the title, and the caption still shows. #}
+              {% if banner.title %}
               <div class="carousel-caption-title">{{ banner.title|sanitize_inline }}</div>
-              {% if banner.caption %}
-              <div class="carousel-caption-text">{{ banner.caption|sanitize_inline }}</div>
-              {% endif %}
               {% elif banner.project.name %}
               <div class="carousel-caption-title">{{ banner.project.name }}</div>
+              {% endif %}
+              {% if banner.caption %}
+              <div class="carousel-caption-text">{{ banner.caption|sanitize_inline }}</div>
               {% endif %}
             </div>
           </div>
