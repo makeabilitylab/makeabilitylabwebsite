@@ -11,6 +11,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.html import format_html
+from django.utils.safestring import mark_safe
 from easy_thumbnails.files import get_thumbnailer
 from image_cropping import ImageCroppingMixin
 
@@ -332,11 +333,11 @@ class BannerAdmin(ImageCroppingMixin, admin.ModelAdmin):
                     'style="object-fit:cover;border-radius:3px;" />',
                     thumb.url, self._thumbnail_alt(obj))
             except Exception:
-                return format_html('<span style="color:#c00;">image error</span>')
+                return mark_safe('<span style="color:#c00;">image error</span>')
         if obj.video:
-            return format_html('<span title="Background video">'
-                               '<span aria-hidden="true">🎥</span> video</span>')
-        return format_html('<span style="color:#999;">—</span>')
+            return mark_safe('<span title="Background video">'
+                             '<span aria-hidden="true">🎥</span> video</span>')
+        return mark_safe('<span style="color:#999;">—</span>')
     thumbnail.short_description = 'Preview'
 
     def get_media_url(self, obj):

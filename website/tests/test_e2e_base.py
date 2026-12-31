@@ -18,6 +18,7 @@ draining module cleanups registered by real tests.
 """
 
 import ast
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -64,6 +65,37 @@ def _fake_driver():
 
 
 class PlaywrightBrowserMixinTests(SimpleTestCase):
+
+    def setUp(self):
+        # CI's e2e job sets this; these tests choose their own value.
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("REQUIRE_PLAYWRIGHT", None)
+
+    def test_launch_failure_is_an_error_when_playwright_is_required(self):
+        os.environ["REQUIRE_PLAYWRIGHT"] = "1"
+        pw = _fake_driver()
+        pw.chromium.launch.side_effect = RuntimeError("Executable doesn't exist")
+        with mock.patch(_TARGET) as sync_playwright:
+            sync_playwright.return_value.start.return_value = pw
+            result, ran = _run_probe()
+
+        self.assertEqual(result.skipped, [])
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("REQUIRE_PLAYWRIGHT=1 but Chromium unavailable", result.errors[0][1])
+        self.assertEqual(ran, [])
+        pw.stop.assert_called_once_with()
+
+    def test_missing_playwright_is_an_error_when_required(self):
+        os.environ["REQUIRE_PLAYWRIGHT"] = "1"
+        with mock.patch(_TARGET, None):
+            result, ran = _run_probe()
+
+        self.assertEqual(result.skipped, [])
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("REQUIRE_PLAYWRIGHT=1 but Playwright not installed", result.errors[0][1])
+        self.assertEqual(ran, [])
 
     def test_launch_failure_skips_and_stops_driver(self):
         pw = _fake_driver()
