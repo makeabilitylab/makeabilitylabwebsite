@@ -177,7 +177,7 @@ Faker==40.83.0
 # a pruned Docker cache, or any edit to this file) silently picked up whatever
 # was newest on PyPI. Pinned to exactly the set the 2.35.0 deploy installed
 # (2026-10-24). Bump them deliberately, alongside the package that needs them.
-asgiref==3.13.0             # django
+asgiref==3.14.0             # django
 sqlparse==0.6.1             # django
 django-js-asset==5.0.0      # django-prose-editor 0.28+ requires >=5 (and 0.26 broke on 5); bump together with prose-editor
 nh3==0.3.8                  # django-prose-editor[sanitize]; the News HTML sanitizer, so never let it float
