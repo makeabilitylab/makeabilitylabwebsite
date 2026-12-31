@@ -15,7 +15,9 @@ and stopped in one place::
 
 Playwright and its Chromium are not part of the normal test image, so a class
 built on this base SKIPS itself (rather than erroring) when either is missing,
-and ``python manage.py test website`` stays green without them. CI's ``e2e``
+and ``python manage.py test website`` stays green without them. Set
+``REQUIRE_PLAYWRIGHT=1`` to turn that skip into a failure; CI's ``e2e`` job
+does, so a broken browser can't pass as green with nothing run (#1509). That
 job installs both and names each e2e module explicitly in
 ``.github/workflows/test.yml``; a new e2e module must be added there too, or it
 never runs in CI.
@@ -41,6 +43,13 @@ except Exception as exc:  # pragma: no cover - environment dependent
 os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "1")
 
 
+def _unavailable(message):
+    """The exception for a missing browser: a skip, or a failure if required."""
+    if os.environ.get("REQUIRE_PLAYWRIGHT") == "1":
+        return RuntimeError(f"REQUIRE_PLAYWRIGHT=1 but {message}")
+    return unittest.SkipTest(message)
+
+
 class PlaywrightBrowserMixin:
     """One Playwright driver and one Chromium per test class.
 
@@ -61,7 +70,7 @@ class PlaywrightBrowserMixin:
     def setUpClass(cls):
         # Checked before super().setUpClass() so no live server is started.
         if sync_playwright is None:
-            raise unittest.SkipTest(f"Playwright not installed ({_PLAYWRIGHT_IMPORT_ERROR})")
+            raise _unavailable(f"Playwright not installed ({_PLAYWRIGHT_IMPORT_ERROR})")
         super().setUpClass()
         try:
             cls._pw = sync_playwright().start()
@@ -73,7 +82,7 @@ class PlaywrightBrowserMixin:
             # cleanups (server thread, settings, driver) itself; this only
             # rebalances available_apps. Do not add teardown work here.
             super().tearDownClass()
-            raise unittest.SkipTest(f"Chromium unavailable for Playwright: {exc}")
+            raise _unavailable(f"Chromium unavailable for Playwright: {exc}") from exc
 
 
 class PlaywrightLiveServerTestCase(PlaywrightBrowserMixin, StaticLiveServerTestCase):

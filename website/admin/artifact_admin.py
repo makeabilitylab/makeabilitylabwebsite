@@ -2,6 +2,7 @@ from django.contrib import admin
 from website.models import Artifact
 from django.contrib.admin import widgets
 from django.utils.html import format_html, format_html_join
+from django.utils.safestring import mark_safe
 from sortedm2m_filter_horizontal_widget.forms import SortedFilteredSelectMultiple
 from website.utils.upload_validators import PDF_EXTENSIONS, RAW_FILE_EXTENSIONS
 from easy_thumbnails.files import get_thumbnailer
@@ -69,7 +70,7 @@ class ArtifactAdmin(admin.ModelAdmin):
         thumbnail yet or the source file is missing on disk (which happens on
         the servers), rather than 500ing the whole change page.
         """
-        placeholder = format_html(
+        placeholder = mark_safe(
             '<span style="color:#666;">Save with a PDF attached to generate a thumbnail.</span>'
         )
         if obj is None or not obj.thumbnail:
@@ -112,14 +113,14 @@ class ArtifactAdmin(admin.ModelAdmin):
         show.
         """
         if obj is None:
-            return format_html('<span style="color:#666;">—</span>')
+            return mark_safe('<span style="color:#666;">—</span>')
         rows = []
         if obj.original_pdf_filename:
             rows.append(('PDF', obj.original_pdf_filename))
         if obj.original_raw_filename:
             rows.append(('Raw file', obj.original_raw_filename))
         if not rows:
-            return format_html(
+            return mark_safe(
                 '<span style="color:#666;">Not recorded — uploaded before this '
                 'was tracked, or no file attached.</span>'
             )

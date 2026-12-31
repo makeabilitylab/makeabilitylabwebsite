@@ -170,6 +170,9 @@ jobs:
       DATABASE_HOST: localhost
       DATABASE_PORT: 5432
       DJANGO_ENV: DEBUG
+      # The e2e classes skip when Playwright or Chromium is missing, so a laptop
+      # without them stays green; here that is a failure (#1509).
+      REQUIRE_PLAYWRIGHT: "1"
 
     steps:
       - uses: actions/checkout@v7
